@@ -128,7 +128,10 @@ The dispatch reply carries the march slot the server assigned (its march-info
 field 1; verified live: a reply with field 1 = 5 answers the MoveBack sweep on
 index 5, and empty slots answer error 5005). The farm stores that index on the
 slot's target machine and recalls with the game's own MoveBack command
-(`0x2790`, TargetType 3, `MarchIndex` + region id). A recalled slot is paused:
+(`0x2790`, TargetType 3, `MarchIndex` + region id), registering the index in
+`_farmPendingRecallMarchIndexes` for the `0x2791` reply: success marks the march
+`returning`; an explicit error removes the server-confirmed dead march; a missing
+reply keeps the march tracked. A recalled slot is paused:
 the farm never re-dispatches it until the panel resumes it, so "recall" really
 means "bring the troops home". Recalled slots are still reconciled, so the
 return home is detected (the march resolves, the card flips to Resume), and a
@@ -241,6 +244,32 @@ A 0x2794 removal also supersedes stale node/estimate timing. It does not fire a
 new dispatch inside the handler; the normal worker pass may immediately
 re-dispatch when the plan is running and the heroes are free.
 
+### No speculative removal: recall first
+
+When the node target machine would conclude a march as returned or lost from
+node state alone — node free, node missing/evicted, `remaining == 0`, PendingConfirm
+timeout — the backend **does not resolve or remove the march**. Speculation is
+replaced by the game's own MoveBack command (`0x2790`, TargetType 3,
+`MarchIndex` + region id), and the target/busy/active-march entry stays until
+the server answers:
+
+- `0x2791` success → the march is marked `returning` and remains tracked until
+  real home evidence (`0x2794`, stop-home, collect) removes it;
+- `0x2791` explicit error (`errorCode != 0`, e.g. 5005 — the march/index no
+  longer exists) → server-confirmed gone; active march, mapping, busy gate and
+  target are removed and a recalled slot is marked returned;
+- no reply, local send failure or disconnect → the march is kept and the recall
+  is retried; absence of an answer is never treated as return evidence.
+
+The collect report mail (`ReportCollectContent`) has no march identity — only
+position and rewards. It credits resources and session stats, and triggers a
+recall for the matching slot when one exists, but it never resolves or removes a
+march by coordinates alone.
+
+A dispatch success also clears any `_farmHomeMarchIndexes` /
+`_farmHomeMarchEntityIds` marker for its `MarchIndex`/`MarchEntityId` so a
+server-reused id cannot hide the new march from later `0x278D` snapshots.
+
 ## The panel snapshot (`farm_state`)
 
 The Auto Farm window asks the backend for a `farm_state` snapshot when it opens
@@ -292,9 +321,10 @@ Heroes without an image use the fallback avatar.
    "waiting for the march" state, rate-limited.
 2. The back-off ladder applies only to **server rejections** (`0x278F` field 99 != 0),
    keyed by error-code class. Heuristic clocks never produce a failure by themselves.
-3. A target is removed only on a conclusive signal: node explicitly free, remaining
-   dropped to 0, node vanished/evicted. Everything else is a bounded wait with a
-   visible per-slot status.
+3. A target is removed only on a conclusive signal: `0x2794`, home stop, collect
+   removal after recall, or an explicit `0x2791` recall rejection (march/index
+   gone). Node-state inference (free, remaining 0, missing/evicted, timeout) only
+   triggers a recall and a bounded visible wait — never a speculative removal.
 4. Stale `0x278F` replies cannot confirm a dispatch: the worker drains the farm reply
    queue **before** every send and dequeues only after the send. Any reply it takes is
    attributable to the request it just sent. Slots are serialized (one worker thread,

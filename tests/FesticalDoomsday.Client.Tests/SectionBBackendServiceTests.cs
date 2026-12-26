@@ -1042,6 +1042,170 @@ public class SectionBBackendServiceTests
         }
     }
 
+    private static byte[] CollectReportBody(ulong x, ulong y, ulong foodAmount)
+    {
+        var pos = Protocol.Concat(Protocol.FVarint(1, x), Protocol.FVarint(2, y));
+        var content = Protocol.Concat(
+            Protocol.FVarint(1, 26),
+            Protocol.FMsg(2, pos),
+            Protocol.FVarint(3, 103),
+            Protocol.FMsg(6, Protocol.Concat(Protocol.FVarint(1, 1), Protocol.FVarint(2, 3))));
+        var any = Protocol.Concat(
+            Protocol.FBytes(1, System.Text.Encoding.UTF8.GetBytes("type.googleapis.com/protomsg.ReportCollectContent")),
+            Protocol.FBytes(2, content));
+        var resource = Protocol.Concat(
+            Protocol.FVarint(1, 1),
+            Protocol.FVarint(2, Protocol.FoodSubType),
+            Protocol.FVarint(3, foodAmount));
+        var mailRes = Protocol.Concat(
+            Protocol.FVarint(1, 0),
+            Protocol.FMsg(2, Protocol.FMsg(1, resource)));
+        var mail = Protocol.Concat(
+            Protocol.FVarint(1, 258394028620675477UL),
+            Protocol.FVarint(2, 3001),
+            Protocol.FBytes(7, any),
+            Protocol.FMsg(8, mailRes));
+        return Protocol.FMsg(1, mail);
+    }
+
+    [Fact]
+    public void Reconcile_NodeGoneWithoutHomeRecallsInsteadOfRemovingMarch()
+    {
+        var account = NewAccount();
+        try
+        {
+            var sentAt = DateTime.UtcNow.AddSeconds(-60);
+            var slot = new AutoFarmSlotPayload
+            {
+                Index = 0, Enabled = true, Resource = FarmCatalog.FoodType,
+                Hero1 = 42, TroopId = 7, TroopCount = 10, TargetPercent = 100
+            };
+            var node = new WorldEntity
+            {
+                EntityId = 42, Kind = Protocol.CollectEntityKind,
+                HasPosition = true, X = 100, Y = 100
+            };
+            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var machine = ledger.Begin(0, node.EntityId, slot, node, sentAt);
+            machine.MarchIndex = 4;
+            machine.MarchEntityId = 77;
+            var nodes = (FarmNodeCache)GetField(account, "_farmNodes")!;
+            nodes.InsertOrMerge(new WorldEntity
+            {
+                EntityId = 42, Kind = Protocol.CollectEntityKind,
+                HasPosition = true, X = 100, Y = 100,
+                IsOccupied = false, HasOccupancyState = true,
+                RemainingResource = 0
+            }, DateTime.UtcNow);
+
+            // PendingConfirm + drained node used to resolve/drop the target;
+            // now it only recalls (no game here: recall blocked, march kept).
+            var handled = (bool)Invoke(account, "ReconcileFarmSlot", slot)!;
+
+            Assert.True(handled);
+            Assert.True(ledger.Contains(0));
+            Assert.Equal(FarmCooldownKind.None, ledger.CooldownKind(0));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void CollectReport_DoesNotRemoveMatchingMarchByCoordinates()
+    {
+        var account = NewAccount();
+        try
+        {
+            var sentAt = DateTime.UtcNow.AddSeconds(-60);
+            var slot = new AutoFarmSlotPayload
+            {
+                Index = 0, Enabled = true, Resource = FarmCatalog.FoodType,
+                Hero1 = 42, TroopId = 7, TroopCount = 10, TargetPercent = 100
+            };
+            var node = new WorldEntity
+            {
+                EntityId = 42, Kind = Protocol.CollectEntityKind,
+                HasPosition = true, X = 3963000, Y = 4437000
+            };
+            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var machine = ledger.Begin(0, node.EntityId, slot, node, sentAt);
+            machine.MarchIndex = 4;
+            machine.MarchEntityId = 77;
+            SetField(account, "_farmActiveMarches", new[]
+            {
+                new Protocol.MapMarchData
+                {
+                    MarchIndex = 4, MarchEntityId = 77, TargetId = 42,
+                    TargetType = 5, X = 3963000, Y = 4437000, Hero1 = 42
+                }
+            });
+
+            Invoke(account, "HandleCollectReportMail", CollectReportBody(3963000, 4437000, 15202));
+
+            // Report has no entity id: coordinates alone must not resolve the
+            // matching machine or strip the march from the active list.
+            Assert.True(ledger.Contains(0));
+            Assert.Contains(
+                (IReadOnlyList<Protocol.MapMarchData>)GetField(account, "_farmActiveMarches")!,
+                march => march.MarchEntityId == 77);
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void MoveAckRejected_RemovesMarchTrackingExplicitly()
+    {
+        var account = NewAccount();
+        try
+        {
+            var sentAt = DateTime.UtcNow.AddSeconds(-60);
+            var slot = new AutoFarmSlotPayload
+            {
+                Index = 0, Enabled = true, Resource = FarmCatalog.FoodType,
+                Hero1 = 42, TroopId = 7, TroopCount = 10, TargetPercent = 100
+            };
+            var node = new WorldEntity
+            {
+                EntityId = 42, Kind = Protocol.CollectEntityKind,
+                HasPosition = true, X = 100, Y = 100
+            };
+            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var machine = ledger.Begin(0, node.EntityId, slot, node, sentAt);
+            machine.MarchIndex = 4;
+            machine.MarchEntityId = 77;
+            ((Dictionary<ulong, int>)GetField(account, "_farmMarchSlots")!)[4] = 0;
+            ((HashSet<int>)GetField(account, "_farmRecalledSlots")!).Add(0);
+            ((HashSet<ulong>)GetField(account, "_farmPendingRecallMarchIndexes")!).Add(4);
+            SetField(account, "_farmActiveMarches", new[]
+            {
+                new Protocol.MapMarchData
+                {
+                    MarchIndex = 4, MarchEntityId = 77, TargetId = 42,
+                    TargetType = 5, X = 100, Y = 100, Hero1 = 42
+                }
+            });
+
+            // Explicit server refusal of the recall (error 5005): the march
+            // does not exist anymore, so removal is now safe.
+            Invoke(account, "HandleMoveAck", Protocol.Concat(
+                Protocol.FVarint(2, 4),
+                Protocol.FVarint(99, 5005)));
+
+            Assert.False(ledger.Contains(0));
+            Assert.Empty((IReadOnlyList<Protocol.MapMarchData>)GetField(account, "_farmActiveMarches")!);
+            Assert.Contains(0, (HashSet<int>)GetField(account, "_farmReturnedSlots")!);
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
     private static bool WaitUntil(Func<bool> condition, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
