@@ -1,7 +1,5 @@
 using System.Text.Json;
-using Avalonia.Animation;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
 using Avalonia.Threading;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -18,9 +16,9 @@ public partial class FarmStatusWindow : Window
     public event Action? RecallAllRequested;
     public event Action? ResumePausedRequested;
 
-    private readonly List<(TextBlock Label, ProgressBar Progress, DateTimeOffset? Start, DateTimeOffset? End,
-        DateTimeOffset? TimeoutEnd, double TimeoutTotalSeconds)> _etaRows = [];
-    private readonly DispatcherTimer _etaTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly List<(ulong MarchIndex, TextBlock Label, ProgressBar Progress, DateTimeOffset? Start,
+        DateTimeOffset? End, DateTimeOffset? TimeoutEnd, double TimeoutTotalSeconds)> _etaRows = [];
+    private readonly DispatcherTimer _etaTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
 
     public FarmStatusWindow() : this(null)
     {
@@ -49,6 +47,10 @@ public partial class FarmStatusWindow : Window
         if (!message.TryGetProperty("marches", out var marches) || marches.ValueKind != JsonValueKind.Array)
             return;
 
+        var previousProgress = _etaRows
+            .GroupBy(row => row.MarchIndex)
+            .ToDictionary(group => group.Key, group => group.Last().Progress.Value);
+        var newProgressBars = new List<ProgressBar>();
         MarchList.Children.Clear();
         _etaRows.Clear();
         var count = 0;
@@ -115,17 +117,24 @@ public partial class FarmStatusWindow : Window
             };
             info.Children.Add(etaLabel);
 
+            var progressState = new FarmProgressState(
+                timeoutEnd is not null ? FarmProgressMode.Timeout : FarmProgressMode.Progress);
+            var hasPreviousProgress = previousProgress.TryGetValue(marchIndex, out var previousValue);
             var progress = new ProgressBar
             {
                 Minimum = 0,
                 Maximum = 100,
-                Value = 0,
+                Value = hasPreviousProgress ? previousValue : 0,
                 Height = 4,
                 MinWidth = 220,
                 HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
-                Foreground = Brush("AccentBrush"),
+                Foreground = Brush(progressState.ForegroundBrushKey),
                 Background = Brush("LineBrush")
             };
+            if (hasPreviousProgress)
+                progress.Transitions = FarmProgressState.CreateTransitions();
+            else
+                newProgressBars.Add(progress);
             info.Children.Add(progress);
             grid.Children.Add(info);
 
@@ -144,7 +153,7 @@ public partial class FarmStatusWindow : Window
             var hideEta = state is "returning" or "recalling";
             var startUtc = hideEta ? null : ParseUtc(GetString(march, "start_utc"));
             var endUtc = hideEta ? null : ParseUtc(GetString(march, "end_utc"));
-            _etaRows.Add((etaLabel, progress, startUtc, endUtc, timeoutEnd, timeoutTotalSeconds));
+            _etaRows.Add((marchIndex, etaLabel, progress, startUtc, endUtc, timeoutEnd, timeoutTotalSeconds));
 
             row.Child = grid;
             MarchList.Children.Add(row);
@@ -153,23 +162,14 @@ public partial class FarmStatusWindow : Window
         MarchCount.Text = count == 1 ? "1 active march" : $"{count} active marches";
         RecallAllButton.IsEnabled = count > 0;
         RefreshEtaRows();
-        foreach (var row in _etaRows)
-        {
-            row.Progress.Transitions = new Transitions
-            {
-                new DoubleTransition
-                {
-                    Property = RangeBase.ValueProperty,
-                    Duration = TimeSpan.FromSeconds(1)
-                }
-            };
-        }
+        foreach (var progress in newProgressBars)
+            progress.Transitions = FarmProgressState.CreateTransitions();
     }
 
     private void RefreshEtaRows()
     {
         var now = DateTimeOffset.UtcNow;
-        foreach (var (label, progress, start, end, timeoutEnd, timeoutTotal) in _etaRows)
+        foreach (var (_, label, progress, start, end, timeoutEnd, timeoutTotal) in _etaRows)
         {
             if (timeoutEnd is { } deadline && timeoutTotal > 0)
             {
