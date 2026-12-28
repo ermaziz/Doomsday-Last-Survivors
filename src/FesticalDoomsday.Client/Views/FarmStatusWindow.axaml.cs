@@ -14,6 +14,7 @@ public partial class FarmStatusWindow : Window
     public event Action? SettingsRequested;
     public event Action<ulong>? MarchRecallRequested;
     public event Action? RecallAllRequested;
+    public event Action? ResumePausedRequested;
 
     private readonly List<(TextBlock Label, ProgressBar Progress, DateTimeOffset? Start, DateTimeOffset? End)> _etaRows = [];
     private readonly DispatcherTimer _etaTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -35,6 +36,13 @@ public partial class FarmStatusWindow : Window
 
     public void ApplyFarmState(JsonElement message)
     {
+        var pausedCount = message.TryGetProperty("paused_count", out var pausedValue)
+            && pausedValue.ValueKind == JsonValueKind.Number
+            && pausedValue.TryGetUInt64(out var pausedNumber)
+            ? pausedNumber
+            : 0UL;
+        UpdatePausedButton(pausedCount);
+
         if (!message.TryGetProperty("marches", out var marches) || marches.ValueKind != JsonValueKind.Array)
             return;
 
@@ -91,7 +99,7 @@ public partial class FarmStatusWindow : Window
             });
             var etaLabel = new TextBlock
             {
-                Text = state == "returning"
+                Text = state is "returning" or "recalling"
                     ? "ETA unavailable"
                     : eta > 0 ? $"ETA {FormatEta(eta)}" : "ETA unavailable",
                 FontSize = 11,
@@ -262,7 +270,16 @@ public partial class FarmStatusWindow : Window
         return Brushes.Transparent;
     }
 
+    private void UpdatePausedButton(ulong pausedCount)
+    {
+        ResumePausedButton.IsVisible = pausedCount > 0;
+        ResumePausedButton.Content = pausedCount == 1
+            ? "Resume 1 march"
+            : $"Resume {pausedCount} marches";
+    }
+
     private void Settings_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => SettingsRequested?.Invoke();
     private void RecallAll_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => RecallAllRequested?.Invoke();
+    private void ResumePaused_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => ResumePausedRequested?.Invoke();
     private void Close_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => Close();
 }

@@ -1,5 +1,6 @@
 using System.IO;
 using FesticalDoomsday.Client.Backend;
+using FesticalDoomsday.Client.Models;
 
 namespace FesticalDoomsday.Client.Tests;
 
@@ -10,7 +11,7 @@ public class SectionBFarmLogicTests
     [Fact]
     public void NoteServerError_LadderIsPerErrorClassNotPerSlotTotal()
     {
-        var ledger = new FarmTargetLedger();
+        var ledger = new FarmSlotLedger();
 
         // One class escalates on its own ladder: 30, 60, 120, 240, capped 300.
         var delays = Enumerable.Range(0, 5)
@@ -30,7 +31,7 @@ public class SectionBFarmLogicTests
     [Fact]
     public void ClearTargets_AlsoClearsServerErrorLadders()
     {
-        var ledger = new FarmTargetLedger();
+        var ledger = new FarmSlotLedger();
         ledger.NoteServerError(2, "error_5005", T0);
         ledger.NoteServerError(2, "error_5005", T0);
         ledger.NoteServerError(2, "error_5005", T0);
@@ -42,6 +43,45 @@ public class SectionBFarmLogicTests
         Assert.Equal(0, ledger.ServerErrorTotal(2));
         Assert.Empty(ledger.ServerErrorClasses(2));
         Assert.Equal(30d, ledger.NoteServerError(2, "error_5005", T0).TotalSeconds);
+    }
+
+    [Fact]
+    public void FarmSlotLedger_OneEntryCarriesConfigurationMarchPauseAndQuarantine()
+    {
+        var ledger = new FarmSlotLedger();
+        var slot = new AutoFarmSlotPayload
+        {
+            Index = 2, Enabled = true, Resource = 1, Hero1 = 42,
+            TroopId = 7, TroopCount = 10, TargetPercent = 100
+        };
+        var node = new WorldEntity
+        {
+            EntityId = 42, Kind = 103, HasPosition = true, X = 10, Y = 20
+        };
+        var machine = ledger.Begin(2, 42, slot, node, T0);
+        var busy = new FarmSlotBusy
+        {
+            MarchEntityId = 77, NodeEntityId = 42, X = 10, Y = 20,
+            SentAtUtc = T0, BusyUntilUtc = T0.AddMinutes(5),
+            GatherSeconds = 60, MarchIndex = 9
+        };
+        ledger.SetBusy(2, busy);
+        ledger.MapMarchIndex(2, 9);
+        ledger.TrackMarchEntity(2, 77, T0);
+        ledger.SetPaused(2, true);
+        ledger.MarkOutcomeUnknown(2, T0);
+
+        Assert.True(ledger.TryGetSlot(2, out var entry));
+        Assert.Same(slot, entry!.Configuration);
+        Assert.Same(machine, entry.Target);
+        Assert.Same(busy, entry.Busy);
+        Assert.Equal(9UL, entry.MappedMarchIndex);
+        Assert.Equal(77UL, entry.TrackedMarchEntityId);
+        Assert.True(entry.Paused);
+        Assert.Equal(T0, entry.OutcomeUnknownSinceUtc);
+        Assert.True(ledger.TryGetSlotForMarchIndex(9, out var mapped));
+        Assert.Equal(2, mapped);
+        Assert.Equal(2, ledger.TrackedSlotForMarchEntity(77));
     }
 
     [Fact]

@@ -399,25 +399,58 @@ public sealed class FarmTargetMachine
 }
 
 /// <summary>
-/// Per-account farm target bookkeeping: the live targets, recently-resolved
-/// node exclusions and the server-rejection ladder. Replaces the raw
-/// <c>_farmTargets</c> dictionary; every entry is cleared on reconnect and shutdown.
+/// One slot's live march gate: the army is busy from an accepted dispatch
+/// until it is seen home or its fallback bound expires.
 /// </summary>
-public sealed class FarmTargetLedger
+public sealed class FarmSlotBusy
 {
-    private readonly Dictionary<int, FarmTargetMachine> _targets = new();
-    // Recently resolved nodes are account-wide, not per slot: two marches of the
-    // same account must not ping-pong onto a node that just finished.
-    private readonly Dictionary<int, (DateTime RetryAtUtc, FarmCooldownKind Kind, string ClassKey)> _nextAttemptUtc = new();
-    private readonly Dictionary<int, Dictionary<string, int>> _serverErrorClasses = new();
-    private readonly Dictionary<int, int> _serverErrorTotal = new();
-    // The node each slot most recently resolved, and when. Adoption must not
-    // re-adopt the slot's OWN just-finished march (its node still reads
-    // occupied in the sync for a few seconds after the resolve) as if it
-    // were a pre-existing march from before the farm started.
-    private readonly Dictionary<int, (ulong EntityId, DateTime ResolvedAtUtc)> _lastResolved = new();
+    public ulong MarchEntityId { get; set; }
+    public ulong NodeEntityId { get; set; }
+    public long X { get; set; }
+    public long Y { get; set; }
+    public DateTime SentAtUtc { get; set; }
+    public DateTime BusyUntilUtc { get; set; }
+    public double GatherSeconds { get; set; }
+    public ulong MarchIndex { get; set; }
+}
 
-    public FarmTargetLedger(FarmTargetDurations? durations = null) =>
+/// <summary>
+/// Everything the farm knows about one slot: its plan configuration, target
+/// machine, march/busy state, manual pause, quarantine and rejection ladder.
+/// </summary>
+public sealed class FarmSlotEntry
+{
+    public AutoFarmSlotPayload? Configuration { get; set; }
+    public FarmTargetMachine? Target { get; set; }
+    public FarmSlotBusy? Busy { get; set; }
+    public bool Paused { get; set; }
+    public bool VehicleDisabled { get; set; }
+    public DateTime? OutcomeUnknownSinceUtc { get; set; }
+    public DateTime? LastIssueUtc { get; set; }
+    public DateTime? HumanSimDispatchAtUtc { get; set; }
+    public ulong MappedMarchIndex { get; set; }
+    public ulong TrackedMarchEntityId { get; set; }
+    public DateTime? TrackedMarchEntityAtUtc { get; set; }
+    public DateTime? RetryAtUtc { get; set; }
+    public FarmCooldownKind CooldownKind { get; set; } = FarmCooldownKind.None;
+    public string CooldownClassKey { get; set; } = string.Empty;
+    public Dictionary<string, int> ServerErrorClasses { get; } = new();
+    public int ServerErrorTotal { get; set; }
+    public ulong? LastResolvedEntityId { get; set; }
+    public DateTime? LastResolvedAtUtc { get; set; }
+}
+
+/// <summary>
+/// Per-account farm slot registry: one entry per slot carrying its
+/// configuration, target machine, live march, pause and rejection state.
+/// Replaces the scattered per-slot dictionaries/sets; every entry is cleared
+/// on reconnect and shutdown.
+/// </summary>
+public sealed class FarmSlotLedger
+{
+    private readonly Dictionary<int, FarmSlotEntry> _slots = new();
+
+    public FarmSlotLedger(FarmTargetDurations? durations = null) =>
         Durations = durations ?? FarmTargetDurations.Default;
 
     public FarmTargetDurations Durations { get; }
@@ -434,36 +467,46 @@ public sealed class FarmTargetLedger
     /// </summary>
     public static readonly TimeSpan WalkHomeHoldFloor = TimeSpan.FromSeconds(15);
 
-    public int Count => _targets.Count;
-
-    public bool TryGet(int slotIndex, out FarmTargetMachine? machine) =>
-        _targets.TryGetValue(slotIndex, out machine);
-
-    public bool Contains(int slotIndex) => _targets.ContainsKey(slotIndex);
-
-    /// <summary>Drop targets, cooldowns and server-error ladders (reconnect / session reset).</summary>
-    public void ClearTargets()
+    public FarmSlotEntry Slot(int slotIndex)
     {
-        _targets.Clear();
-        _nextAttemptUtc.Clear();
-        _serverErrorClasses.Clear();
-        _serverErrorTotal.Clear();
-        _lastResolved.Clear();
+        if (!_slots.TryGetValue(slotIndex, out var state))
+            _slots[slotIndex] = state = new FarmSlotEntry();
+        return state;
     }
 
-    /// <summary>Drop targets and cooldown state (full shutdown).</summary>
-    public void ClearAll()
+    public bool TryGetSlot(int slotIndex, out FarmSlotEntry? state) =>
+        _slots.TryGetValue(slotIndex, out state);
+
+    public int Count => _slots.Values.Count(state => state.Target is not null);
+
+    public bool TryGet(int slotIndex, out FarmTargetMachine? machine)
     {
-        ClearTargets();
-        _serverErrorClasses.Clear();
-        _serverErrorTotal.Clear();
+        if (_slots.TryGetValue(slotIndex, out var state) && state.Target is not null)
+        {
+            machine = state.Target;
+            return true;
+        }
+        machine = null;
+        return false;
     }
 
-    public IReadOnlyCollection<FarmTargetMachine> Targets => _targets.Values;
+    public bool Contains(int slotIndex) =>
+        _slots.TryGetValue(slotIndex, out var state) && state.Target is not null;
+
+    /// <summary>Drop all slot state (reconnect / session reset / shutdown).</summary>
+    public void ClearTargets() => _slots.Clear();
+
+    /// <summary>Drop all slot state (full shutdown).</summary>
+    public void ClearAll() => _slots.Clear();
+
+    public IReadOnlyCollection<FarmTargetMachine> Targets =>
+        _slots.Values.Where(state => state.Target is not null)
+            .Select(state => state.Target!)
+            .ToArray();
 
     /// <summary>Ids of nodes currently targeted by any slot (do not double-assign).</summary>
     public IReadOnlySet<ulong> TargetedIds =>
-        _targets.Values.Select(target => target.EntityId).ToHashSet();
+        Targets.Select(target => target.EntityId).ToHashSet();
 
     /// <summary>Ids every dispatch must leave alone right now: nodes already targeted by live machines.</summary>
     public IReadOnlySet<ulong> ExcludedIds(DateTime now)
@@ -471,12 +514,20 @@ public sealed class FarmTargetLedger
         return TargetedIds;
     }
 
+    public void SyncConfigurations(IEnumerable<AutoFarmSlotPayload> slots)
+    {
+        foreach (var slot in slots)
+            Slot(slot.Index).Configuration = slot;
+    }
+
     /// <summary>Record a new dispatch and return the machine.</summary>
     public FarmTargetMachine Begin(int slotIndex, ulong entityId, AutoFarmSlotPayload dispatchedSlot,
         WorldEntity target, DateTime now)
     {
         var machine = new FarmTargetMachine(entityId, dispatchedSlot, target, now);
-        _targets[slotIndex] = machine;
+        var state = Slot(slotIndex);
+        state.Configuration = dispatchedSlot;
+        state.Target = machine;
         return machine;
     }
 
@@ -484,20 +535,34 @@ public sealed class FarmTargetLedger
     public FarmTargetMachine Adopt(int slotIndex, ulong entityId, AutoFarmSlotPayload slot, WorldEntity node, DateTime now)
     {
         var machine = FarmTargetMachine.Adopt(entityId, slot, node, now);
-        _targets[slotIndex] = machine;
+        var state = Slot(slotIndex);
+        state.Configuration = slot;
+        state.Target = machine;
         return machine;
     }
 
-    public void Remove(int slotIndex) => _targets.Remove(slotIndex);
+    public void Remove(int slotIndex)
+    {
+        if (_slots.TryGetValue(slotIndex, out var state))
+            state.Target = null;
+    }
 
     /// <summary>Clear one slot's retry pause (the march entity confirmed it is home).</summary>
-    public void ClearSlotCooldown(int slotIndex) => _nextAttemptUtc.Remove(slotIndex);
+    public void ClearSlotCooldown(int slotIndex)
+    {
+        if (!_slots.TryGetValue(slotIndex, out var state))
+            return;
+        state.RetryAtUtc = null;
+        state.CooldownKind = FarmCooldownKind.None;
+        state.CooldownClassKey = string.Empty;
+    }
 
     /// <summary>True when this slot resolved a march on <paramref name="entityId"/> within <paramref name="window"/> — that occupied sighting is the slot's own finishing march, not a pre-existing one to adopt.</summary>
     public bool RecentlyResolvedNode(int slotIndex, ulong entityId, DateTime now, TimeSpan window) =>
-        _lastResolved.TryGetValue(slotIndex, out var last) &&
-        last.EntityId == entityId &&
-        now - last.ResolvedAtUtc < window;
+        _slots.TryGetValue(slotIndex, out var state) &&
+        state.LastResolvedEntityId == entityId &&
+        state.LastResolvedAtUtc is { } resolvedAt &&
+        now - resolvedAt < window;
 
     /// <summary>
     /// Conclusive resolution: drop the target and hold the slot while the
@@ -510,15 +575,16 @@ public sealed class FarmTargetLedger
     /// </summary>
     public void Resolve(int slotIndex, bool returned, DateTime now, TimeSpan? travelEstimate = null)
     {
+        var state = Slot(slotIndex);
         FarmTargetMachine? machine = null;
-        if (_targets.TryGetValue(slotIndex, out var current))
+        if (state.Target is { } current)
         {
             machine = current;
-            _lastResolved[slotIndex] = (machine.EntityId, now);
+            state.LastResolvedEntityId = machine.EntityId;
+            state.LastResolvedAtUtc = now;
             // MapSearch finds a fresh candidate for the next march. Lost,
             // vanished, or rejected nodes are not remembered as exclusions.
-
-            _targets.Remove(slotIndex);
+            state.Target = null;
         }
 
         if (returned)
@@ -541,33 +607,238 @@ public sealed class FarmTargetLedger
             ?? (machine.ActivatedAtUtc is { } activated
                 ? activated - machine.SentAtUtc
                 : returned ? TimeSpan.Zero : now - machine.SentAtUtc);
-        _nextAttemptUtc[slotIndex] = (
-            now.AddSeconds(Math.Max(travel.TotalSeconds * 1.5 + 10, WalkHomeHoldFloor.TotalSeconds)),
-            FarmCooldownKind.WalkHome,
-            string.Empty);
+        state.RetryAtUtc = now.AddSeconds(
+            Math.Max(travel.TotalSeconds * 1.5 + 10, WalkHomeHoldFloor.TotalSeconds));
+        state.CooldownKind = FarmCooldownKind.WalkHome;
+        state.CooldownClassKey = string.Empty;
+    }
+
+    // ---- manual recall pause / quarantine / vehicle flag -------------------
+
+    public int PausedCount => _slots.Values.Count(state => state.Paused);
+
+    public IEnumerable<int> PausedSlotIndexes
+    {
+        get
+        {
+            foreach (var pair in _slots)
+                if (pair.Value.Paused)
+                    yield return pair.Key;
+        }
+    }
+
+    public bool IsPaused(int slotIndex) =>
+        _slots.TryGetValue(slotIndex, out var state) && state.Paused;
+
+    public void SetPaused(int slotIndex, bool paused)
+    {
+        if (!paused && !_slots.ContainsKey(slotIndex))
+            return;
+        Slot(slotIndex).Paused = paused;
+    }
+
+    public void ClearPaused()
+    {
+        foreach (var state in _slots.Values)
+            state.Paused = false;
+    }
+
+    public bool IsVehicleDisabled(int slotIndex) =>
+        _slots.TryGetValue(slotIndex, out var state) && state.VehicleDisabled;
+
+    public void DisableVehicle(int slotIndex) => Slot(slotIndex).VehicleDisabled = true;
+
+    public void ClearVehicleDisabled()
+    {
+        foreach (var state in _slots.Values)
+            state.VehicleDisabled = false;
+    }
+
+    public bool HasOutcomeUnknown(int slotIndex) =>
+        _slots.TryGetValue(slotIndex, out var state) && state.OutcomeUnknownSinceUtc is not null;
+
+    public DateTime? OutcomeUnknownSinceUtc(int slotIndex) =>
+        _slots.TryGetValue(slotIndex, out var state) ? state.OutcomeUnknownSinceUtc : null;
+
+    public void MarkOutcomeUnknown(int slotIndex, DateTime dispatchAtUtc) =>
+        Slot(slotIndex).OutcomeUnknownSinceUtc = dispatchAtUtc;
+
+    public void ClearOutcomeUnknown(int slotIndex)
+    {
+        if (_slots.TryGetValue(slotIndex, out var state))
+            state.OutcomeUnknownSinceUtc = null;
+    }
+
+    public DateTime? HumanSimDispatchAt(int slotIndex) =>
+        _slots.TryGetValue(slotIndex, out var state) ? state.HumanSimDispatchAtUtc : null;
+
+    public void SetHumanSimDispatchAt(int slotIndex, DateTime? atUtc) =>
+        Slot(slotIndex).HumanSimDispatchAtUtc = atUtc;
+
+    public void ClearHumanSimDispatch()
+    {
+        foreach (var state in _slots.Values)
+            state.HumanSimDispatchAtUtc = null;
+    }
+
+    // ---- live march gate ---------------------------------------------------
+
+    public bool TryGetBusy(int slotIndex, out FarmSlotBusy? busy)
+    {
+        if (_slots.TryGetValue(slotIndex, out var state) && state.Busy is not null)
+        {
+            busy = state.Busy;
+            return true;
+        }
+        busy = null;
+        return false;
+    }
+
+    public bool HasBusy(int slotIndex) =>
+        _slots.TryGetValue(slotIndex, out var state) && state.Busy is not null;
+
+    public void SetBusy(int slotIndex, FarmSlotBusy busy) => Slot(slotIndex).Busy = busy;
+
+    public void ClearBusy(int slotIndex)
+    {
+        if (_slots.TryGetValue(slotIndex, out var state))
+            state.Busy = null;
+    }
+
+    public IEnumerable<KeyValuePair<int, FarmSlotBusy>> BusySlots
+    {
+        get
+        {
+            foreach (var pair in _slots)
+                if (pair.Value.Busy is { } busy)
+                    yield return new KeyValuePair<int, FarmSlotBusy>(pair.Key, busy);
+        }
+    }
+
+    // ---- MarchIndex / MarchEntityId -> slot lookups ------------------------
+
+    public void MapMarchIndex(int slotIndex, ulong marchIndex) =>
+        Slot(slotIndex).MappedMarchIndex = marchIndex;
+
+    public bool TryGetSlotForMarchIndex(ulong marchIndex, out int slotIndex)
+    {
+        if (marchIndex == 0)
+        {
+            slotIndex = -1;
+            return false;
+        }
+        foreach (var pair in _slots)
+        {
+            if (pair.Value.MappedMarchIndex == marchIndex)
+            {
+                slotIndex = pair.Key;
+                return true;
+            }
+        }
+        slotIndex = -1;
+        return false;
+    }
+
+    public bool HasMarchIndex(ulong marchIndex) =>
+        TryGetSlotForMarchIndex(marchIndex, out _);
+
+    public void UnmapMarchIndex(ulong marchIndex)
+    {
+        if (marchIndex == 0)
+            return;
+        foreach (var state in _slots.Values)
+            if (state.MappedMarchIndex == marchIndex)
+                state.MappedMarchIndex = 0;
+    }
+
+    public ulong MarchIndexForSlot(int slotIndex) =>
+        _slots.TryGetValue(slotIndex, out var state) ? state.MappedMarchIndex : 0;
+
+    public void TrackMarchEntity(int slotIndex, ulong marchEntityId, DateTime atUtc)
+    {
+        var state = Slot(slotIndex);
+        state.TrackedMarchEntityId = marchEntityId;
+        state.TrackedMarchEntityAtUtc = atUtc;
+    }
+
+    public bool TryGetTrackedMarchEntity(ulong marchEntityId, out int slotIndex, out DateTime atUtc)
+    {
+        if (marchEntityId == 0)
+        {
+            slotIndex = -1;
+            atUtc = DateTime.MinValue;
+            return false;
+        }
+        foreach (var pair in _slots)
+        {
+            if (pair.Value.TrackedMarchEntityId == marchEntityId)
+            {
+                slotIndex = pair.Key;
+                atUtc = pair.Value.TrackedMarchEntityAtUtc ?? DateTime.MinValue;
+                return true;
+            }
+        }
+        slotIndex = -1;
+        atUtc = DateTime.MinValue;
+        return false;
+    }
+
+    public bool HasTrackedMarchEntity(ulong marchEntityId) =>
+        TryGetTrackedMarchEntity(marchEntityId, out _, out _);
+
+    public int TrackedSlotForMarchEntity(ulong marchEntityId) =>
+        TryGetTrackedMarchEntity(marchEntityId, out var slotIndex, out _) ? slotIndex : -1;
+
+    public ulong TrackedMarchEntityForSlot(int slotIndex) =>
+        _slots.TryGetValue(slotIndex, out var state) ? state.TrackedMarchEntityId : 0;
+
+    public void RemoveTrackedMarchEntity(ulong marchEntityId)
+    {
+        foreach (var state in _slots.Values)
+        {
+            if (state.TrackedMarchEntityId != marchEntityId)
+                continue;
+            state.TrackedMarchEntityId = 0;
+            state.TrackedMarchEntityAtUtc = null;
+        }
+    }
+
+    public void ClearExpiredTrackedMarchEntities(DateTime now, TimeSpan ttl)
+    {
+        foreach (var state in _slots.Values)
+        {
+            if (state.TrackedMarchEntityId != 0 &&
+                state.TrackedMarchEntityAtUtc is { } seenAt &&
+                now - seenAt > ttl)
+            {
+                state.TrackedMarchEntityId = 0;
+                state.TrackedMarchEntityAtUtc = null;
+            }
+        }
     }
 
     // ---- server-rejection ladder -------------------------------------------
 
     /// <summary>Next time this slot may dispatch again (rejection backoff or walk-home hold); null when not waiting.</summary>
     public DateTime? RetryAtUtc(int slotIndex) =>
-        _nextAttemptUtc.TryGetValue(slotIndex, out var wait) ? wait.RetryAtUtc : null;
+        _slots.TryGetValue(slotIndex, out var state) ? state.RetryAtUtc : null;
 
     public bool IsCoolingDown(int slotIndex, DateTime now) =>
-        _nextAttemptUtc.TryGetValue(slotIndex, out var wait) && now < wait.RetryAtUtc;
+        _slots.TryGetValue(slotIndex, out var state) &&
+        state.RetryAtUtc is { } retryAt && now < retryAt;
 
     /// <summary>What the slot is waiting for: its own march to walk home, or the server's rejection to age.</summary>
     public FarmCooldownKind CooldownKind(int slotIndex) =>
-        _nextAttemptUtc.TryGetValue(slotIndex, out var wait) ? wait.Kind : FarmCooldownKind.None;
+        _slots.TryGetValue(slotIndex, out var state) ? state.CooldownKind : FarmCooldownKind.None;
 
     /// <summary>Per-class rejection counters (e.g. "error_5005", "error_5016", "no_reply").</summary>
     public IReadOnlyDictionary<string, int> ServerErrorClasses(int slotIndex) =>
-        _serverErrorClasses.TryGetValue(slotIndex, out var classes)
-            ? classes
+        _slots.TryGetValue(slotIndex, out var state)
+            ? state.ServerErrorClasses
             : new Dictionary<string, int>();
 
     public int ServerErrorTotal(int slotIndex) =>
-        _serverErrorTotal.GetValueOrDefault(slotIndex);
+        _slots.TryGetValue(slotIndex, out var state) ? state.ServerErrorTotal : 0;
 
     /// <summary>
     /// Book one dispatch the server refused: drop its target record, arm the
@@ -579,8 +850,8 @@ public sealed class FarmTargetLedger
         string classKey, DateTime now,
         TimeSpan? minimumDelay = null, TimeSpan? flatDelay = null)
     {
-        if (_targets.TryGetValue(slotIndex, out var current) && ReferenceEquals(current, dispatched))
-            _targets.Remove(slotIndex);
+        if (_slots.TryGetValue(slotIndex, out var state) && ReferenceEquals(state.Target, dispatched))
+            state.Target = null;
 
         return NoteServerError(slotIndex, classKey, now, minimumDelay, flatDelay);
     }
@@ -596,30 +867,34 @@ public sealed class FarmTargetLedger
     public TimeSpan NoteServerError(int slotIndex, string classKey, DateTime now,
         TimeSpan? minimumDelay = null, TimeSpan? flatDelay = null)
     {
-        if (!_serverErrorClasses.TryGetValue(slotIndex, out var classes))
-            _serverErrorClasses[slotIndex] = classes = new Dictionary<string, int>();
-        classes[classKey] = classes.GetValueOrDefault(classKey) + 1;
-
-        _serverErrorTotal[slotIndex] = _serverErrorTotal.GetValueOrDefault(slotIndex) + 1;
+        var state = Slot(slotIndex);
+        state.ServerErrorClasses[classKey] = state.ServerErrorClasses.GetValueOrDefault(classKey) + 1;
+        state.ServerErrorTotal++;
         // The ladder is keyed by error class (distinct counters per class):
         // a class's first rejection starts at the bottom even when other
         // classes have already driven this slot deep into their ladders.
-        var classCount = classes[classKey];
+        var classCount = state.ServerErrorClasses[classKey];
         var delaySeconds = flatDelay is { } flat
             ? flat.TotalSeconds
             : Math.Max(
                 minimumDelay?.TotalSeconds ?? 0,
                 Math.Min(300, 30 * (1 << Math.Min(classCount - 1, 4))));
-        _nextAttemptUtc[slotIndex] = (now.AddSeconds(delaySeconds), FarmCooldownKind.Rejected, classKey);
+        state.RetryAtUtc = now.AddSeconds(delaySeconds);
+        state.CooldownKind = FarmCooldownKind.Rejected;
+        state.CooldownClassKey = classKey;
         return TimeSpan.FromSeconds(delaySeconds);
     }
 
     /// <summary>The server accepted (or at least did not reject) this slot's dispatch: clear the ladder.</summary>
     public void NoteDispatchAccepted(int slotIndex)
     {
-        _serverErrorClasses.Remove(slotIndex);
-        _serverErrorTotal.Remove(slotIndex);
-        _nextAttemptUtc.Remove(slotIndex);
+        if (!_slots.TryGetValue(slotIndex, out var state))
+            return;
+        state.ServerErrorClasses.Clear();
+        state.ServerErrorTotal = 0;
+        state.RetryAtUtc = null;
+        state.CooldownKind = FarmCooldownKind.None;
+        state.CooldownClassKey = string.Empty;
     }
 }
 

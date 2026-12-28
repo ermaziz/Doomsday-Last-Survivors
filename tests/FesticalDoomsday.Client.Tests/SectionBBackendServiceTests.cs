@@ -28,11 +28,11 @@ public class SectionBBackendServiceTests
     }
 
     private static object? GetField(object target, string name) =>
-        target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!
+        target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)!
             .GetValue(target);
 
     private static void SetField(object target, string name, object? value) =>
-        target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!
+        target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)!
             .SetValue(target, value);
 
     private static MethodInfo Method(object target, string name) =>
@@ -98,9 +98,6 @@ public class SectionBBackendServiceTests
         Assert.Equal(expected, result);
     }
 
-    private static HashSet<int> Recalled(object account) =>
-        (HashSet<int>)GetField(account, "_farmRecalledSlots")!;
-
     private static (uint TechId, bool IsSkill, uint NextLevel) PickGuildTechTarget(
         Dictionary<uint, GuildTechInfoData> techs,
         uint recommendedId,
@@ -143,57 +140,6 @@ public class SectionBBackendServiceTests
     }
 
     [Fact]
-    public void RecalledSlots_SurvivePlanEditWhileRunning()
-    {
-        var account = NewAccount();
-        try
-        {
-            SetField(account, "_farmPlan", EnabledPlan());
-            Recalled(account).Add(0);
-
-            // FarmRecallPolicy: only a fresh Start re-arms recalled slots.
-            // The panel re-sends the whole plan on every edit of a running
-            // farm, and that edit must not send the recalled troops out.
-            Invoke(account, "SetAutoFarmPlan", PlanElement("""
-                {"enabled":true,"slot_limit":5,"slots":[
-                  {"index":0,"enabled":true,"resource":1,"node_level":1,
-                   "hero1":42,"vehicle_id":0,"troop_id":7,"troop_count":20,"target_percent":100}]}
-                """));
-
-            Assert.Contains(0, Recalled(account));
-        }
-        finally
-        {
-            Shutdown(account);
-        }
-    }
-
-    [Fact]
-    public void RecalledSlots_ClearOnFreshStart()
-    {
-        var account = NewAccount();
-        try
-        {
-            var stopped = EnabledPlan();
-            stopped.Enabled = false;
-            SetField(account, "_farmPlan", stopped);
-            Recalled(account).Add(0);
-
-            Invoke(account, "SetAutoFarmPlan", PlanElement("""
-                {"enabled":true,"slot_limit":5,"slots":[
-                  {"index":0,"enabled":true,"resource":1,"node_level":1,
-                   "hero1":42,"vehicle_id":0,"troop_id":7,"troop_count":20,"target_percent":100}]}
-                """));
-
-            Assert.Empty(Recalled(account));
-        }
-        finally
-        {
-            Shutdown(account);
-        }
-    }
-
-    [Fact]
     public void StopRunningFarm_PausesWithoutRecallingActiveMarches()
     {
         var account = NewAccount();
@@ -206,12 +152,11 @@ public class SectionBBackendServiceTests
             // gate already released). Stopping only pauses new dispatches:
             // the marches already out stay out, so nothing is parked as
             // recalled. Bringing them home is the explicit Recall All action.
-            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
             var machine = ledger.Begin(0, 42, new AutoFarmSlotPayload { Index = 0 },
                 new WorldEntity { EntityId = 42, Kind = 103 }, DateTime.UtcNow);
             machine.MarchIndex = 4;
-            var marchSlots = (Dictionary<ulong, int>)GetField(account, "_farmMarchSlots")!;
-            marchSlots[7] = 1;
+            ledger.MapMarchIndex(1, 7);
 
             Invoke(account, "SetAutoFarmPlan", PlanElement("""
                 {"enabled":false,"slot_limit":5,"slots":[
@@ -219,7 +164,7 @@ public class SectionBBackendServiceTests
                    "hero1":42,"vehicle_id":0,"troop_id":7,"troop_count":20,"target_percent":100}]}
                 """));
 
-            Assert.Empty(Recalled(account));
+            Assert.Empty((HashSet<ulong>)GetField(account, "_farmPendingRecallMarchIndexes")!);
             Assert.False(((AutoFarmPlanPayload?)GetField(account, "_farmPlan"))!.Enabled);
         }
         finally
@@ -240,7 +185,7 @@ public class SectionBBackendServiceTests
             var stopped = EnabledPlan();
             stopped.Enabled = false;
             SetField(account, "_farmPlan", stopped);
-            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
             var machine = ledger.Begin(0, 42, new AutoFarmSlotPayload { Index = 0 },
                 new WorldEntity { EntityId = 42, Kind = 103 }, DateTime.UtcNow);
             machine.MarchIndex = 4;
@@ -251,7 +196,7 @@ public class SectionBBackendServiceTests
                    "hero1":42,"vehicle_id":0,"troop_id":7,"troop_count":20,"target_percent":100}]}
                 """));
 
-            Assert.Empty(Recalled(account));
+            Assert.Empty((HashSet<ulong>)GetField(account, "_farmPendingRecallMarchIndexes")!);
         }
         finally
         {
@@ -684,8 +629,8 @@ public class SectionBBackendServiceTests
             Assert.True(definition is not null, "farm catalog has no food node definition in the test host");
 
             SetField(account, "_farmPlayerId", 999UL);
-            var unknown = (Dictionary<int, DateTime>)GetField(account, "_farmOutcomeUnknownSinceUtc")!;
-            unknown[0] = DateTime.UtcNow;
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            ledger.MarkOutcomeUnknown(0, DateTime.UtcNow);
             var nodes = (FarmNodeCache)GetField(account, "_farmNodes")!;
             nodes.InsertOrMerge(new WorldEntity
             {
@@ -719,9 +664,8 @@ public class SectionBBackendServiceTests
             // The MapData march matched this slot: adopt it, clear the
             // unknown-outcome quarantine, and resume the farm cycle.
             Assert.True(handled);
-            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
             Assert.True(ledger.Contains(0));
-            Assert.False(unknown.ContainsKey(0));
+            Assert.False(ledger.HasOutcomeUnknown(0));
         }
         finally
         {
@@ -735,8 +679,8 @@ public class SectionBBackendServiceTests
         var account = NewAccount();
         try
         {
-            var unknown = (Dictionary<int, DateTime>)GetField(account, "_farmOutcomeUnknownSinceUtc")!;
-            unknown[0] = DateTime.UtcNow;
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            ledger.MarkOutcomeUnknown(0, DateTime.UtcNow);
 
             var slot = new AutoFarmSlotPayload { Index = 0, Enabled = true, Resource = FarmCatalog.FoodType };
             var handled = (bool)Invoke(account, "ReconcileFarmSlot", slot)!;
@@ -745,8 +689,7 @@ public class SectionBBackendServiceTests
             // slot waits (handled) without dispatching blindly — but the
             // quarantine is time-boxed, not a dead end.
             Assert.True(handled);
-            Assert.True(unknown.ContainsKey(0));
-            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            Assert.True(ledger.HasOutcomeUnknown(0));
             Assert.False(ledger.Contains(0));
         }
         finally
@@ -761,9 +704,9 @@ public class SectionBBackendServiceTests
         var account = NewAccount();
         try
         {
-            var unknown = (Dictionary<int, DateTime>)GetField(account, "_farmOutcomeUnknownSinceUtc")!;
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
             // Dispatched 2 minutes ago: past the 1-minute recovery window.
-            unknown[0] = DateTime.UtcNow.AddMinutes(-2);
+            ledger.MarkOutcomeUnknown(0, DateTime.UtcNow.AddMinutes(-2));
             SetField(account, "_farmPlayerId", 999UL);
 
             var slot = new AutoFarmSlotPayload { Index = 0, Enabled = true, Resource = FarmCatalog.FoodType };
@@ -774,7 +717,7 @@ public class SectionBBackendServiceTests
             // (handled == false) instead of sleeping until a reconnect.
             // The server's 5017/5043 rejection ladders guard the probe.
             Assert.False(handled);
-            Assert.False(unknown.ContainsKey(0));
+            Assert.False(ledger.HasOutcomeUnknown(0));
         }
         finally
         {
@@ -1069,7 +1012,7 @@ public class SectionBBackendServiceTests
     }
 
     [Fact]
-    public void Reconcile_NodeGoneWithoutHomeRecallsInsteadOfRemovingMarch()
+    public void Reconcile_NodeGoneDoesNotRemoveOrSpeculativelyRecallMarch()
     {
         var account = NewAccount();
         try
@@ -1085,7 +1028,7 @@ public class SectionBBackendServiceTests
                 EntityId = 42, Kind = Protocol.CollectEntityKind,
                 HasPosition = true, X = 100, Y = 100
             };
-            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
             var machine = ledger.Begin(0, node.EntityId, slot, node, sentAt);
             machine.MarchIndex = 4;
             machine.MarchEntityId = 77;
@@ -1099,7 +1042,8 @@ public class SectionBBackendServiceTests
             }, DateTime.UtcNow);
 
             // PendingConfirm + drained node used to resolve/drop the target;
-            // now it only recalls (no game here: recall blocked, march kept).
+            // now node state never removes or recalls the march: it waits for
+            // the 60 s MarchIndex checker.
             var handled = (bool)Invoke(account, "ReconcileFarmSlot", slot)!;
 
             Assert.True(handled);
@@ -1129,7 +1073,7 @@ public class SectionBBackendServiceTests
                 EntityId = 42, Kind = Protocol.CollectEntityKind,
                 HasPosition = true, X = 3963000, Y = 4437000
             };
-            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
             var machine = ledger.Begin(0, node.EntityId, slot, node, sentAt);
             machine.MarchIndex = 4;
             machine.MarchEntityId = 77;
@@ -1158,6 +1102,50 @@ public class SectionBBackendServiceTests
     }
 
     [Fact]
+    public void MarchRemove_ClearsCheckerStateAndLeavesSlotDispatchable()
+    {
+        var account = NewAccount();
+        try
+        {
+            var sentAt = DateTime.UtcNow.AddSeconds(-60);
+            var slot = new AutoFarmSlotPayload
+            {
+                Index = 0, Enabled = true, Resource = FarmCatalog.FoodType,
+                Hero1 = 42, TroopId = 7, TroopCount = 10, TargetPercent = 100
+            };
+            var node = new WorldEntity
+            {
+                EntityId = 42, Kind = Protocol.CollectEntityKind,
+                HasPosition = true, X = 100, Y = 100
+            };
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            var machine = ledger.Begin(0, node.EntityId, slot, node, sentAt);
+            machine.MarchIndex = 4;
+            machine.MarchEntityId = 77;
+            ledger.MapMarchIndex(0, 4);
+            SetField(account, "_farmActiveMarches", new[]
+            {
+                new Protocol.MapMarchData
+                {
+                    MarchIndex = 4, MarchEntityId = 77, TargetId = 42,
+                    TargetType = 5, X = 100, Y = 100, Hero1 = 42
+                }
+            });
+
+            Invoke(account, "HandleMarchRemoveNotice", Protocol.FVarint(1, 4));
+
+            Assert.False(ledger.Contains(0));
+            Assert.Empty((IReadOnlyList<Protocol.MapMarchData>)GetField(account, "_farmActiveMarches")!);
+            var checks = (System.Collections.IDictionary)GetField(account, "_farmMarchChecks")!;
+            Assert.False(checks.Contains(4));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
     public void MoveAckRejected_RemovesMarchTrackingExplicitly()
     {
         var account = NewAccount();
@@ -1174,12 +1162,11 @@ public class SectionBBackendServiceTests
                 EntityId = 42, Kind = Protocol.CollectEntityKind,
                 HasPosition = true, X = 100, Y = 100
             };
-            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
             var machine = ledger.Begin(0, node.EntityId, slot, node, sentAt);
             machine.MarchIndex = 4;
             machine.MarchEntityId = 77;
-            ((Dictionary<ulong, int>)GetField(account, "_farmMarchSlots")!)[4] = 0;
-            ((HashSet<int>)GetField(account, "_farmRecalledSlots")!).Add(0);
+            ledger.MapMarchIndex(0, 4);
             ((HashSet<ulong>)GetField(account, "_farmPendingRecallMarchIndexes")!).Add(4);
             SetField(account, "_farmActiveMarches", new[]
             {
@@ -1198,7 +1185,346 @@ public class SectionBBackendServiceTests
 
             Assert.False(ledger.Contains(0));
             Assert.Empty((IReadOnlyList<Protocol.MapMarchData>)GetField(account, "_farmActiveMarches")!);
-            Assert.Contains(0, (HashSet<int>)GetField(account, "_farmReturnedSlots")!);
+            var checks = (System.Collections.IDictionary)GetField(account, "_farmMarchChecks")!;
+            Assert.False(checks.Contains(4));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void ResumeAll_ClearsEveryManualPausedSlot()
+    {
+        var account = NewAccount();
+        try
+        {
+            var stopped = EnabledPlan();
+            stopped.Enabled = false;
+            SetField(account, "_farmPlan", stopped);
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            ledger.SetPaused(0, true);
+            ledger.SetPaused(1, true);
+
+            Invoke(account, "ResumeFarmSlot", -1);
+
+            Assert.False(ledger.IsPaused(0));
+            Assert.False(ledger.IsPaused(1));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void ResumeAll_LeavesPausedSlotsWhoseMarchIsStillOut()
+    {
+        var account = NewAccount();
+        try
+        {
+            var stopped = EnabledPlan();
+            stopped.Enabled = false;
+            SetField(account, "_farmPlan", stopped);
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            ledger.SetPaused(0, true);
+            ledger.SetPaused(1, true);
+            ledger.SetBusy(0, new FarmSlotBusy
+            {
+                MarchEntityId = 77, NodeEntityId = 42, X = 100, Y = 100,
+                SentAtUtc = DateTime.UtcNow, BusyUntilUtc = DateTime.UtcNow.AddMinutes(5),
+                GatherSeconds = 60, MarchIndex = 4
+            });
+
+            Invoke(account, "ResumeFarmSlot", -1);
+
+            Assert.True(ledger.IsPaused(0));
+            Assert.False(ledger.IsPaused(1));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void ResumeSingle_ClearsOnlyThatPausedSlot()
+    {
+        var account = NewAccount();
+        try
+        {
+            var stopped = EnabledPlan();
+            stopped.Enabled = false;
+            SetField(account, "_farmPlan", stopped);
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            ledger.SetPaused(0, true);
+            ledger.SetPaused(1, true);
+
+            Invoke(account, "ResumeFarmSlot", 1);
+
+            Assert.True(ledger.IsPaused(0));
+            Assert.False(ledger.IsPaused(1));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void FreshStart_ClearsManualPausedSlots()
+    {
+        var account = NewAccount();
+        try
+        {
+            var stopped = EnabledPlan();
+            stopped.Enabled = false;
+            SetField(account, "_farmPlan", stopped);
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            ledger.SetPaused(0, true);
+
+            Invoke(account, "SetAutoFarmPlan", PlanElement("""
+                {"enabled":true,"slot_limit":5,"slots":[
+                  {"index":0,"enabled":true,"resource":1,"node_level":1,
+                   "hero1":42,"vehicle_id":0,"troop_id":7,"troop_count":20,"target_percent":100}]}
+                """));
+
+            Assert.False(ledger.IsPaused(0));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void EditingRunningPlan_KeepsManualPausedSlots()
+    {
+        var account = NewAccount();
+        try
+        {
+            SetField(account, "_farmPlan", EnabledPlan());
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            ledger.SetPaused(0, true);
+
+            Invoke(account, "SetAutoFarmPlan", PlanElement("""
+                {"enabled":true,"slot_limit":5,"slots":[
+                  {"index":0,"enabled":true,"resource":1,"node_level":1,
+                   "hero1":42,"vehicle_id":0,"troop_id":7,"troop_count":20,"target_percent":100}]}
+                """));
+
+            Assert.True(ledger.IsPaused(0));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void EmitFarmState_ReportsPausedCountAndPausedSlot()
+    {
+        var messages = new List<(string Action, string? Id, JsonObject? Payload)>();
+        var account = NewAccount((action, id, payload) => messages.Add((action, id, payload)));
+        try
+        {
+            var stopped = EnabledPlan();
+            stopped.Enabled = false;
+            SetField(account, "_farmPlan", stopped);
+            ((FarmSlotLedger)GetField(account, "_farmSlots")!).SetPaused(0, true);
+
+            Invoke(account, "EmitAutoFarmState");
+
+            var payload = messages
+                .Where(message => message.Action == "farm_state")
+                .Select(message => message.Payload)
+                .LastOrDefault(state => state?["paused_count"]?.GetValue<int>() == 1);
+            Assert.NotNull(payload);
+            Assert.Equal("paused", payload!["slots"]!.AsArray()[0]!["state"]!.GetValue<string>());
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void EmitFarmState_CountsPausedSlotOnlyAfterRecallIsHome()
+    {
+        var messages = new List<(string Action, string? Id, JsonObject? Payload)>();
+        var account = NewAccount((action, id, payload) => messages.Add((action, id, payload)));
+        try
+        {
+            var stopped = EnabledPlan();
+            stopped.Enabled = false;
+            SetField(account, "_farmPlan", stopped);
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            ledger.SetPaused(0, true);
+            ledger.SetBusy(0, new FarmSlotBusy
+            {
+                MarchEntityId = 77, NodeEntityId = 42, X = 100, Y = 100,
+                SentAtUtc = DateTime.UtcNow, BusyUntilUtc = DateTime.UtcNow.AddMinutes(5),
+                GatherSeconds = 60, MarchIndex = 4
+            });
+
+            Invoke(account, "EmitAutoFarmState");
+            var recalled = messages
+                .Where(message => message.Action == "farm_state")
+                .Select(message => message.Payload)
+                .Last();
+            Assert.Equal(0, recalled!["paused_count"]!.GetValue<int>());
+            Assert.Equal("recalling", recalled["slots"]!.AsArray()[0]!["state"]!.GetValue<string>());
+
+            ledger.ClearBusy(0);
+            Invoke(account, "EmitAutoFarmState");
+            var home = messages
+                .Where(message => message.Action == "farm_state")
+                .Select(message => message.Payload)
+                .Last();
+            Assert.Equal(1, home!["paused_count"]!.GetValue<int>());
+            Assert.Equal("paused", home["slots"]!.AsArray()[0]!["state"]!.GetValue<string>());
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void MarchStationedIn_ResetsNoEtaAttemptsAndMarksGathering()
+    {
+        var account = NewAccount();
+        try
+        {
+            var slot = new AutoFarmSlotPayload
+            {
+                Index = 0, Enabled = true, Resource = FarmCatalog.FoodType,
+                Hero1 = 42, TroopId = 7, TroopCount = 10, TargetPercent = 100
+            };
+            var node = new WorldEntity
+            {
+                EntityId = 42, Kind = Protocol.CollectEntityKind,
+                HasPosition = true, X = 100, Y = 100
+            };
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            var machine = ledger.Begin(0, node.EntityId, slot, node, DateTime.UtcNow.AddSeconds(-90));
+            machine.MarchIndex = 2;
+            machine.MarchEntityId = 77;
+            ledger.MapMarchIndex(0, 2);
+            ledger.SetBusy(0, new FarmSlotBusy
+            {
+                MarchEntityId = 77, NodeEntityId = node.EntityId, X = 100, Y = 100,
+                SentAtUtc = DateTime.UtcNow.AddSeconds(-90),
+                BusyUntilUtc = DateTime.UtcNow.AddMinutes(5), GatherSeconds = 60, MarchIndex = 2
+            });
+            var check = Invoke(account, "CheckStateLocked", 2UL, 77UL)!;
+            SetField(check, "TargetDataAttempts", 2);
+
+            Invoke(account, "HandleMarchEntityNotice", 77UL, node.EntityId, true, "0x2BDF");
+
+            Assert.Equal(0, (int)GetField(check, "TargetDataAttempts")!);
+            var phases = (Dictionary<ulong, string>)GetField(account, "_farmMarchPhases")!;
+            Assert.Equal("gathering", phases[77]);
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void TargetDataReplyWithoutMarchEntityId_MatchesByTargetEntityId()
+    {
+        var account = NewAccount();
+        try
+        {
+            SetField(account, "_farmActiveMarches", new[]
+            {
+                new Protocol.MapMarchData
+                {
+                    MarchIndex = 2, MarchEntityId = 77, TargetId = 42,
+                    TargetType = 5, X = 100, Y = 100, Hero1 = 42
+                },
+                new Protocol.MapMarchData
+                {
+                    MarchIndex = 3, MarchEntityId = 78, TargetId = 43,
+                    TargetType = 5, X = 200, Y = 200, Hero1 = 43
+                }
+            });
+            var collect = Protocol.Concat(
+                Protocol.FVarint(4, 900),
+                Protocol.FVarint(6, 1_700_000_100),
+                Protocol.FVarint(7, 1_700_000_460));
+            var target = Protocol.Concat(
+                Protocol.FVarint(1, 5),
+                Protocol.FVarint(2, 42),
+                Protocol.FVarint(3, 6001),
+                Protocol.FMsg(6, collect));
+            var replyBody = Protocol.Concat(Protocol.FMsg(1, target), Protocol.FVarint(99, 0));
+
+            Invoke(account, "HandleMarchTargetDataReply", replyBody);
+
+            var times = (Dictionary<ulong, (DateTime? StartUtc, DateTime? EndUtc)>)
+                GetField(account, "_farmMarchTimes")!;
+            Assert.True(times.TryGetValue(77UL, out var timing));
+            Assert.NotNull(timing.EndUtc);
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void EmitFarmState_RecallingOverridesValidEta()
+    {
+        var messages = new List<(string Action, string? Id, JsonObject? Payload)>();
+        var account = NewAccount((action, id, payload) => messages.Add((action, id, payload)));
+        try
+        {
+            var now = DateTime.UtcNow;
+            var stopped = EnabledPlan();
+            stopped.Enabled = false;
+            SetField(account, "_farmPlan", stopped);
+            var slot = stopped.Slots[0];
+            var node = new WorldEntity
+            {
+                EntityId = 42, Kind = Protocol.CollectEntityKind,
+                HasPosition = true, X = 100, Y = 100
+            };
+            var ledger = (FarmSlotLedger)GetField(account, "_farmSlots")!;
+            var machine = ledger.Begin(0, node.EntityId, slot, node, now.AddMinutes(-1));
+            machine.MarchIndex = 2;
+            machine.MarchEntityId = 77;
+            ledger.MapMarchIndex(0, 2);
+            ledger.SetPaused(0, true);
+            SetField(account, "_farmActiveMarches", new[]
+            {
+                new Protocol.MapMarchData
+                {
+                    MarchIndex = 2, MarchEntityId = 77, TargetId = 42,
+                    TargetType = 5, X = 100, Y = 100, Hero1 = 42
+                }
+            });
+            var times = (Dictionary<ulong, (DateTime? StartUtc, DateTime? EndUtc)>)
+                GetField(account, "_farmMarchTimes")!;
+            times[77] = (now.AddMinutes(-1), now.AddMinutes(30));
+            var phases = (Dictionary<ulong, string>)GetField(account, "_farmMarchPhases")!;
+            phases[77] = "recalling";
+
+            Invoke(account, "EmitAutoFarmState");
+
+            var payload = messages
+                .Where(message => message.Action == "farm_state")
+                .Select(message => message.Payload)
+                .Last();
+            var march = payload!["marches"]!.AsArray()[0]!;
+            Assert.Equal("recalling", march["state"]!.GetValue<string>());
+            Assert.Null(march["eta_seconds"]);
+            Assert.Null(march["start_utc"]);
+            Assert.Null(march["end_utc"]);
+            Assert.Equal("recalling", payload["slots"]!.AsArray()[0]!["state"]!.GetValue<string>());
         }
         finally
         {

@@ -153,7 +153,7 @@ public class FarmPolicyTests
     public void RecentlyResolvedNode_TracksTheSlotsLastNodeInsideTheWindow()
     {
         var sentAt = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
-        var ledger = new FarmTargetLedger();
+        var ledger = new FarmSlotLedger();
         ledger.Begin(0, 42, new AutoFarmSlotPayload { Index = 0 },
             new WorldEntity { EntityId = 42, Kind = 103 }, sentAt);
         var resolvedAt = sentAt.AddSeconds(60);
@@ -173,7 +173,7 @@ public class FarmPolicyTests
     public void Resolve_WithTravelEstimate_HoldsByTheEstimateForUnmeasuredMarches()
     {
         var sentAt = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
-        var ledger = new FarmTargetLedger();
+        var ledger = new FarmSlotLedger();
         ledger.Begin(0, 42, new AutoFarmSlotPayload { Index = 0 },
             new WorldEntity { EntityId = 42, Kind = 103 }, sentAt);
 

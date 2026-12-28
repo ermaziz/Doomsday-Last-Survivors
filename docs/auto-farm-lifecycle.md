@@ -18,6 +18,15 @@ There are two related state views:
   currently busy and is authoritative for dispatch availability and the live
   account/chip snapshot.
 
+Both views live in one per-slot registry, `_farmSlots` (`FarmSlotLedger`):
+each `FarmSlotEntry` carries the slot's configuration, target machine, busy
+march gate, mapped `MarchIndex`, tracked `MarchEntityId`, manual pause,
+unknown-outcome quarantine, vehicle-disabled flag and rejection ladder. There
+are no separate per-slot pause/busy/outcome/cooldown maps; automatic recall
+never sets the entry's `Paused` flag, only manual recall does. `paused_count`
+and the Resume button count only entries whose march is home; a paused slot
+still out stays `recalling`.
+
 The node machine describes which target each slot holds. The server march
 snapshot describes what is actually out. A slot remains busy if any configured
 hero appears in an authoritative live march, including phases classified as
@@ -46,7 +55,7 @@ march. Local timing estimates never override or prematurely clear this state.
 Unknown: never treated as success, and never blocks the fleet. A slot-level
 unknown (no `0x278F` reply within 30 s, the PendingConfirm TTL expiring, or a
 node that never shows occupied) quarantines only that slot
-(`_farmOutcomeUnknownSinceUtc`, measured from its dispatch) while the other
+(`FarmSlotEntry.OutcomeUnknownSinceUtc` in `_farmSlots`, measured from its dispatch) while the other
 slots keep farming. The quarantine is time-boxed by an evidence ladder, so the
 slot resumes on its own with no reconnect and no user action: conclusive
 evidence (the adoption path spotting the slot's own occupied node, a home stop,
@@ -130,12 +139,24 @@ index 5, and empty slots answer error 5005). The farm stores that index on the
 slot's target machine and recalls with the game's own MoveBack command
 (`0x2790`, TargetType 3, `MarchIndex` + region id), registering the index in
 `_farmPendingRecallMarchIndexes` for the `0x2791` reply: success marks the march
-`returning`; an explicit error removes the server-confirmed dead march; a missing
-reply keeps the march tracked. A recalled slot is paused:
-the farm never re-dispatches it until the panel resumes it, so "recall" really
-means "bring the troops home". Recalled slots are still reconciled, so the
-return home is detected (the march resolves, the card flips to Resume), and a
-fresh Start/Stop re-arms every recalled slot.
+`recalling`; an explicit error removes the server-confirmed dead march; a
+missing reply keeps the march tracked and the checker retries every 60 s.
+**Automatic recall** (the 60 s checker) never pauses a slot: when the march is
+confirmed home it is removed from the registry and the worker dispatches again
+normally.
+
+**Manual recall** (single slot `farm_recall`, march row `farm_recall_march`, or
+Recall All `farm_recall_all`) pauses the owning slot(s) in `_farmSlots`
+(`FarmSlotEntry.Paused`, the same entry that carries the slot's configuration,
+target machine, march/busy gate and quarantine).
+A paused slot stays suspended after the march is home until resumed; the farm
+status footer shows a **Resume {n} marches** button only once at least one
+recalled march is actually home (`paused` state, not `recalling`), next to
+**Recall All Marches**, sending `farm_resume` with no sub-type (which clears
+every paused slot whose march is home; still-out recalls stay paused until they
+return). `farm_resume` with a slot index resumes just that one if it is home.
+Recall All only pauses the slots whose `MarchIndex` is mapped to
+a plan slot and does not disable the plan or stop the worker.
 
 **Stopping the farm recalls everything, without waiting.** When a running
 plan transitions enabled → disabled, every out march (target machine, busy
@@ -215,17 +236,20 @@ entity's server collect start/end timestamps and already-collected state.
 
 An authoritative march has a UI phase derived in this order:
 
-1. `returning` if the `0x2794`/recall acknowledgement path marked it returning,
-   or if a server end time is already passed;
-2. `gathering` if server `StartTime <= now < EndTime`;
-3. `marching` if server `StartTime` is in the future;
-4. fallback to `gathering` for `TargetType == 5` data without timing, otherwise
+1. `recalling` / `returning` when `_farmMarchPhases` explicitly marked the
+   `MarchEntityId` as recalling or returning — a valid future ETA must not
+   overwrite it;
+2. `returning` if a server end time is already passed;
+3. `gathering` if server `StartTime <= now < EndTime`;
+4. `marching` if server `StartTime` is in the future;
+5. fallback to `gathering` for `TargetType == 5` data without timing, otherwise
    `marching`.
 
 `0x380B` and `0x2967` both update the phase and server timing. When either carries
 a valid future end time, the local busy bound may be replaced by that server end
 time. The 0x2967 collect fields also provide the gathering interval and remaining
-stock used by the panel. An already-passed end time is conclusive return evidence
+stock used by the panel. `returning` and `recalling` hide `start_utc`/`end_utc`
+and `eta_seconds` in `farm_state`; no ETA is shown for those phases. An already-passed end time is conclusive return evidence
 and is reported as `returning` until 0x2794 removal reconciles it.
 
 ### Slot release
@@ -244,39 +268,63 @@ A 0x2794 removal also supersedes stale node/estimate timing. It does not fire a
 new dispatch inside the handler; the normal worker pass may immediately
 re-dispatch when the plan is running and the heroes are free.
 
-### No speculative removal: recall first
+### No speculative removal: the 60 s MarchIndex checker
 
-When the node target machine would conclude a march as returned or lost from
-node state alone — node free, node missing/evicted, `remaining == 0`, PendingConfirm
-timeout — the backend **does not resolve or remove the march**. Speculation is
-replaced by the game's own MoveBack command (`0x2790`, TargetType 3,
-`MarchIndex` + region id), and the target/busy/active-march entry stays until
-the server answers:
+The registry of live marches is `_farmActiveMarches`, keyed by the authoritative
+`MarchIndex` every march has (MapData at connect or CreateMarch). The per-march
+checker state (`_farmMarchChecks`: attempts, returning-since, last-recall) is
+keyed by the same `MarchIndex`. Node state alone never resolves or removes a
+march — node free/missing, `remaining == 0`, PendingConfirm timeout only leave
+the target machine waiting.
 
-- `0x2791` success → the march is marked `returning` and remains tracked until
-  real home evidence (`0x2794`, stop-home, collect) removes it;
-- `0x2791` explicit error (`errorCode != 0`, e.g. 5005 — the march/index no
-  longer exists) → server-confirmed gone; active march, mapping, busy gate and
-  target are removed and a recalled slot is marked returned;
-- no reply, local send failure or disconnect → the march is kept and the recall
-  is retried; absence of an answer is never treated as return evidence.
+Every 60 seconds the checker runs over the registry:
+
+- **Valid ETA** (`0x2967` target data or `0x380B` with a future `EndTime`):
+  no recall, even while `marching`/`gathering`; state is `marching` before
+  `StartTime`, `gathering` between `StartTime` and `EndTime`.
+- **No valid ETA** (target data missing/invalid or a stop-at-node without ETA):
+  attempts++. First tick requests `0x2966` again; on the second tick (≈120 s)
+  the checker sends MoveBack (`0x2790`, TargetType 3, `MarchIndex` + region id)
+  and marks the march `recalling`.
+- **Arrival at the node** (`0x2BDF MarchStationedInNotice` matching the target
+  node, or `0x2957` stop-at-node): resets the no-ETA attempts and immediately
+  requests fresh `0x2966`, because a `0x2967` reply sent while the march is
+  still walking has zero `StartTime`/`EndTime` and only gathering replies carry
+  the collect timing. A `0x2967` reply with no `MarchEntityId` is correlated
+  by its target `EntityId` when it matches one live march.
+- **`Returning`** (`EndTime` passed): if the march is not home within 60 s, the
+  checker sends MoveBack and marks `recalling`.
+- **`Recalling`**: if not home within 60 s of the last recall, it retries the
+  MoveBack; a retry is sent at most once per 60 s tick.
+- **`0x2791` error** (`errorCode != 0`, e.g. 5005 — march/index no longer
+  exists): server-confirmed lost; entry, mapping and busy gate are removed and
+  the slot becomes dispatchable.
+- **`0x2791` success** / no answer: the march stays tracked; home comes from
+  `0x2794` or the castle stop.
+
+Home evidence (`0x2794`, stop-home) removes the entry, clears its checker state
+and lets the worker dispatch the next march immediately — there is no per-slot
+paused/returned recall state.
 
 The collect report mail (`ReportCollectContent`) has no march identity — only
-position and rewards. It credits resources and session stats, and triggers a
-recall for the matching slot when one exists, but it never resolves or removes a
-march by coordinates alone.
+position and rewards: it credits resources and session stats, and never
+resolves, removes or recalls a march by coordinates alone.
 
-A dispatch success also clears any `_farmHomeMarchIndexes` /
-`_farmHomeMarchEntityIds` marker for its `MarchIndex`/`MarchEntityId` so a
-server-reused id cannot hide the new march from later `0x278D` snapshots.
+`0x278D MapData` remains authoritative when it arrives (usually connect or
+region change): it rebuilds the registry from the snapshot's `MarchIndex` list
+and syncs `_farmMarchChecks` (new entries start at 0 attempts). A dispatch
+success clears any `_farmHomeMarchIndexes` / `_farmHomeMarchEntityIds` marker for
+its reused `MarchIndex`/`MarchEntityId`.
 
 ## The panel snapshot (`farm_state`)
 
 The Auto Farm window asks the backend for a `farm_state` snapshot when it opens
 (and re-renders on every `farm_status`). The snapshot contains:
 
+- `paused_count`: number of manually recalled slots whose march is home
+  (`paused`, not `recalling`; drives the **Resume {n} marches** button);
 - `slots`: live state for each plan slot —
-  `empty / marching / gathering / returning / returned / recalling / blocked /
+  `empty / marching / gathering / returning / recalling / paused / blocked /
   cooldown / off` — plus composition and target position;
 - `marches`: the reconciled MapData army list — `MarchIndex`,
   `MarchEntityId`, `state`, target, position, timing/ETA, heroes and troops.
@@ -321,10 +369,11 @@ Heroes without an image use the fallback avatar.
    "waiting for the march" state, rate-limited.
 2. The back-off ladder applies only to **server rejections** (`0x278F` field 99 != 0),
    keyed by error-code class. Heuristic clocks never produce a failure by themselves.
-3. A target is removed only on a conclusive signal: `0x2794`, home stop, collect
-   removal after recall, or an explicit `0x2791` recall rejection (march/index
-   gone). Node-state inference (free, remaining 0, missing/evicted, timeout) only
-   triggers a recall and a bounded visible wait — never a speculative removal.
+3. A march is removed only on conclusive server evidence: `0x2794`, home stop,
+   or an explicit `0x2791` recall rejection (march/index gone). The 60 s
+   MarchIndex checker recalls marches with no valid ETA after two ticks or not
+   home within 60 s of `Returning`/`Recalling`; node-state inference never
+   removes or recalls a march.
 4. Stale `0x278F` replies cannot confirm a dispatch: the worker drains the farm reply
    queue **before** every send and dequeues only after the send. Any reply it takes is
    attributable to the request it just sent. Slots are serialized (one worker thread,
@@ -457,7 +506,7 @@ march (`0x285e` move path → `0x2957` stop at the node → `0x2bd6` out-station
    server apparently completes the creation once the army lands), past the
    12 s gate — and the timeout set the global unknown flag and stopped the
    worker for every slot until reconnect. Fix: the gate waits 30 s, and a
-   timeout now unknowns only that slot (`_farmOutcomeUnknownSinceUtc`); the
+   timeout now unknowns only that slot (`FarmSlotEntry.OutcomeUnknownSinceUtc`); the
    other slots keep farming and a late reply is drained as stale (the
    adoption path picks the march up if it was accepted).
 5. **Unknown-outcome quarantine needed a reconnect.** That slot-level block

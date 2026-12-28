@@ -25,9 +25,10 @@
         <StackPanel x:Name="MarchList" Spacing="8" />
       </ScrollViewer>
 
-      <Grid Grid.Row="4" ColumnDefinitions="*,Auto">
+      <Grid Grid.Row="4" ColumnDefinitions="*,Auto,8,Auto">
         <TextBlock x:Name="MarchCount" VerticalAlignment="Center" Classes="caption" />
-        <Button x:Name="RecallAllButton" Grid.Column="1" Classes="primary" Width="180" Height="36" Content="Recall All Marches" Click="RecallAll_Click" />
+        <Button x:Name="ResumePausedButton" Grid.Column="1" Classes="secondary" MinWidth="150" Height="36" IsVisible="False" Content="Resume 0 marches" Click="ResumePaused_Click" />
+        <Button x:Name="RecallAllButton" Grid.Column="3" Classes="primary" Width="180" Height="36" Content="Recall All Marches" Click="RecallAll_Click" />
       </Grid>
     </Grid>
   </Border>

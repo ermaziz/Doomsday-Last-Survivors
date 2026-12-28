@@ -808,6 +808,11 @@ public partial class MainWindow : Window
             action = "farm_recall_all",
             account = account.CapturePath
         });
+        window.ResumePausedRequested += () => TrySendToBackend(account, new
+        {
+            action = "farm_resume",
+            account = account.CapturePath
+        });
         window.Closed += (_, _) =>
         {
             if (ReferenceEquals(_farmStatusWindow, window))

@@ -1306,7 +1306,8 @@ public partial class AutoFarmSettingsWindow : Window
 
             var status = _account.FarmSlotStatuses[index];
             var detail = status.Text;
-            if (state is { HasMarch: true })
+            if (state is { HasMarch: true }
+                && state.State is "marching" or "gathering" or "returning" or "recalling")
             {
                 var composition = Localizer.Instance.Format("AutoFarmSlotDeployed",
                     FarmNameBook.Hero(state.Hero1) ?? $"#{state.Hero1}",
