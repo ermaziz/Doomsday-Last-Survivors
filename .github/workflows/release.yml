@@ -71,6 +71,24 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n1)"
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version: $version"
+            exit 1
+          fi
+          numeric="${version%%[-+]*}"
+          if [[ "$numeric" == *.*.* ]]; then assembly="${numeric}.0"; else assembly="$numeric"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "assembly_version=$assembly" >> "$GITHUB_OUTPUT"
+
       - name: Install 7-Zip on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y 7zip
@@ -89,6 +107,9 @@ jobs:
           -p:IncludeNativeLibrariesForSelfExtract=true
           -p:DebugType=none
           -p:PublishTrimmed=false
+          -p:Version="${{ steps.version.outputs.version }}"
+          -p:AssemblyVersion="${{ steps.version.outputs.assembly_version }}"
+          -p:FileVersion="${{ steps.version.outputs.assembly_version }}"
           --output artifacts/${{ matrix.folder }}
 
       - name: Bundle Il2CppDumper loose next to the app
@@ -112,6 +133,9 @@ jobs:
           -p:IncludeNativeLibrariesForSelfExtract=true
           -p:DebugType=none
           -p:PublishTrimmed=false
+          -p:Version="${{ steps.version.outputs.version }}"
+          -p:AssemblyVersion="${{ steps.version.outputs.assembly_version }}"
+          -p:FileVersion="${{ steps.version.outputs.assembly_version }}"
           --output artifacts/${{ matrix.folder }}-cli
 
       - name: Bundle Il2CppDumper loose next to the CLI
@@ -135,6 +159,9 @@ jobs:
           -p:IncludeNativeLibrariesForSelfExtract=true
           -p:DebugType=none
           -p:PublishTrimmed=false
+          -p:Version="${{ steps.version.outputs.version }}"
+          -p:AssemblyVersion="${{ steps.version.outputs.assembly_version }}"
+          -p:FileVersion="${{ steps.version.outputs.assembly_version }}"
           --output artifacts/${{ matrix.folder }}-server
 
       - name: Bundle Il2CppDumper and check default setting next to the Server
@@ -197,6 +224,24 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n1)"
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version: $version"
+            exit 1
+          fi
+          numeric="${version%%[-+]*}"
+          if [[ "$numeric" == *.*.* ]]; then assembly="${numeric}.0"; else assembly="$numeric"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "assembly_version=$assembly" >> "$GITHUB_OUTPUT"
+
       - name: Verify WPF has no Avalonia dependency
         shell: pwsh
         run: |
@@ -215,6 +260,9 @@ jobs:
           -p:IncludeNativeLibrariesForSelfExtract=true
           -p:DebugType=none
           -p:PublishTrimmed=false
+          -p:Version="${{ steps.version.outputs.version }}"
+          -p:AssemblyVersion="${{ steps.version.outputs.assembly_version }}"
+          -p:FileVersion="${{ steps.version.outputs.assembly_version }}"
           --output artifacts/windows-x64-wpf
 
       - name: Bundle Il2CppDumper loose next to the WPF client
@@ -267,7 +315,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/FesticalDoomsday.Client.Core/FesticalDoomsday.Client.Core.csproj | head -n1)"
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n1)"
           if [[ "${GITHUB_REF_NAME}" == v* ]]; then
             version="${GITHUB_REF_NAME#v}"
           fi

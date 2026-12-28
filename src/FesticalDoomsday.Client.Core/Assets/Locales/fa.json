@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "مدیریت چند اکانت",
-    "WindowTitle": "کلاینت Festical Doomsday Last Survivors · v4.4.0",
+    "WindowTitle": "کلاینت Festical Doomsday Last Survivors · v{0}",
     "HeaderSubtitle": "همهٔ اکانت‌ها در یک پنجره: یک بک‌اند مشترک و یک کنسول مشترک.",
-    "Version": "v4.4.0",
-    "VersionTip": "نسخهٔ ۴.۴.۰ کلاینت Festical Doomsday Last Survivors",
+    "Version": "v{0}",
+    "VersionTip": "نسخهٔ {0} کلاینت Festical Doomsday Last Survivors",
     "SectionSetupDescription": "فایل JSON اکانت‌ها را اضافه کن، سپس آن‌ها را وصل کن یا عملیات اتحاد را اجرا کن.",
     "BuildCapture": "ساخت از کپچر",
     "ImportAccounts": "افزودن فایل JSON",

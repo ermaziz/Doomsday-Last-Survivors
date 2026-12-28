@@ -34,6 +34,19 @@ public sealed class Localizer : INotifyPropertyChanged
 
     private const string LocaleResourcePrefix = "FesticalDoomsday.Client.Assets.Locales.";
 
+    /// <summary>The client version shown in the window title and version badge.</summary>
+    public static string CurrentVersion { get; } = ResolveVersion();
+
+    private static string ResolveVersion()
+    {
+        var version = typeof(Localizer).Assembly.GetName().Version;
+        if (version is null)
+            return "0.0.0";
+        return version.Build >= 0
+            ? $"{version.Major}.{version.Minor}.{version.Build}"
+            : $"{version.Major}.{version.Minor}";
+    }
+
     /// <summary>The one localizer of the running application.</summary>
     public static Localizer Instance { get; } = new();
 
@@ -102,9 +115,14 @@ public sealed class Localizer : INotifyPropertyChanged
         {
             if (string.IsNullOrEmpty(key))
                 return string.Empty;
-            if (_texts.TryGetValue(_language, out var texts) && texts.TryGetValue(key, out var text))
-                return text;
-            return _english.TryGetValue(key, out var fallback) ? fallback : key;
+            string text;
+            if (_texts.TryGetValue(_language, out var texts) && texts.TryGetValue(key, out var localized))
+                text = localized;
+            else
+                text = _english.TryGetValue(key, out var fallback) ? fallback : key;
+            return key is "Version" or "WindowTitle" or "VersionTip"
+                ? text.Replace("{0}", CurrentVersion)
+                : text;
         }
     }
 

@@ -5,7 +5,7 @@ Festical Doomsday Core backend. It runs in-process with the same `BackendService
 protocol client and automation engine as the desktop clients and CLI. It does not
 need Avalonia, WPF, a desktop session, an interactive terminal or a CLI process.
 
-Version: **4.4.0** · Framework: ASP.NET Core on **.NET 10** (`net10.0`).
+Version: **4.6.1** · Framework: ASP.NET Core on **.NET 10** (`net10.0`).
 
 ## Configuration — `setting.json`
 

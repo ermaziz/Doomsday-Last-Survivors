@@ -17,7 +17,17 @@ namespace FesticalDoomsday.Server.Api;
 public sealed class ApiServer : IAsyncDisposable
 {
     public const string ServiceName = "FesticalDoomsday.Server";
-    public const string Version = "4.4.0";
+    public static string Version { get; } = ResolveVersion();
+
+    private static string ResolveVersion()
+    {
+        var version = typeof(ApiServer).Assembly.GetName().Version;
+        if (version is null)
+            return "0.0.0";
+        return version.Build >= 0
+            ? $"{version.Major}.{version.Minor}.{version.Build}"
+            : $"{version.Major}.{version.Minor}";
+    }
 
     private readonly WebApplication _app;
     private readonly BackendHost _backend;
