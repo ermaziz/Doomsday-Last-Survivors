@@ -16,8 +16,7 @@ public partial class FarmStatusWindow : Window
     public event Action? RecallAllRequested;
     public event Action? ResumePausedRequested;
 
-    private readonly List<(ulong MarchIndex, TextBlock Label, ProgressBar Progress, DateTimeOffset? Start,
-        DateTimeOffset? End, DateTimeOffset? TimeoutEnd, double TimeoutTotalSeconds)> _etaRows = [];
+    private readonly Dictionary<ulong, FarmRow> _rows = new();
     private readonly DispatcherTimer _etaTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
 
     public FarmStatusWindow() : this(null)
@@ -47,12 +46,8 @@ public partial class FarmStatusWindow : Window
         if (!message.TryGetProperty("marches", out var marches) || marches.ValueKind != JsonValueKind.Array)
             return;
 
-        var previousProgress = _etaRows
-            .GroupBy(row => row.MarchIndex)
-            .ToDictionary(group => group.Key, group => group.Last().Progress.Value);
-        var newProgressBars = new List<ProgressBar>();
-        MarchList.Children.Clear();
-        _etaRows.Clear();
+        var seen = new HashSet<ulong>();
+        var orderedRows = new List<FarmRow>();
         var count = 0;
         foreach (var march in marches.EnumerateArray())
         {
@@ -67,110 +62,69 @@ public partial class FarmStatusWindow : Window
             var targetType = GetUInt32(march, "target_type");
             var resourceType = GetUInt32(march, "resource_type");
             var resourceLevel = GetUInt32(march, "resource_level");
-            var eta = GetUInt64(march, "eta_seconds");
             var timeoutSeconds = GetUInt64(march, "timeout_seconds");
             var timeoutTotalSeconds = GetUInt64(march, "timeout_total_seconds");
             var timeoutEnd = timeoutSeconds > 0 && timeoutTotalSeconds > 0
                 ? (DateTimeOffset?)DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds)
                 : null;
             var state = GetString(march, "state") ?? "marching";
-
-            var row = new Border
-            {
-                CornerRadius = new Avalonia.CornerRadius(8),
-                Padding = new Avalonia.Thickness(12),
-                BorderBrush = Brush("LineBrush"),
-                BorderThickness = new Avalonia.Thickness(1),
-                Background = Brush("CardGradientBrush")
-            };
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,10,*,16,Auto") };
-
-            var heroes = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 4 };
-            heroes.Children.Add(HeroIcon(hero1));
-            if (hero2 != 0)
-                heroes.Children.Add(HeroIcon(hero2));
-            Grid.SetColumn(heroes, 0);
-            grid.Children.Add(heroes);
-
-            var info = new StackPanel { Spacing = 2 };
-            Grid.SetColumn(info, 2);
-            info.Children.Add(new TextBlock
-            {
-                Text = $"March #{marchIndex}  -  {state}",
-                FontWeight = FontWeight.SemiBold
-            });
-            info.Children.Add(new TextBlock
-            {
-                Text = targetType == 5
-                    ? $"Gathering {ResourceName(resourceType)} Lv.{resourceLevel} / node {targetId}"
-                    : $"Target type {targetType} / {targetId}",
-                FontSize = 11,
-                Classes = { "caption" }
-            });
-            var etaLabel = new TextBlock
-            {
-                Text = state is "returning" or "recalling"
-                    ? "ETA unavailable"
-                    : eta > 0 ? $"ETA {FormatEta(eta)}" : "ETA unavailable",
-                FontSize = 11,
-                Classes = { "caption" }
-            };
-            info.Children.Add(etaLabel);
-
+            var hideEta = state is "returning" or "recalling";
             var progressState = new FarmProgressState(
                 timeoutEnd is not null ? FarmProgressMode.Timeout : FarmProgressMode.Progress);
-            var hasPreviousProgress = previousProgress.TryGetValue(marchIndex, out var previousValue);
-            var progress = new ProgressBar
+
+            if (!_rows.TryGetValue(marchIndex, out var row))
             {
-                Minimum = 0,
-                Maximum = 100,
-                Value = hasPreviousProgress ? previousValue : 0,
-                Height = 4,
-                MinWidth = 220,
-                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
-                Foreground = Brush(progressState.ForegroundBrushKey),
-                Background = Brush("LineBrush")
-            };
-            if (hasPreviousProgress)
-                progress.Transitions = FarmProgressState.CreateTransitions();
+                row = CreateFarmRow(marchIndex, hero1, hero2, progressState.Mode);
+                _rows[marchIndex] = row;
+            }
             else
-                newProgressBars.Add(progress);
-            info.Children.Add(progress);
-            grid.Children.Add(info);
-
-            var recall = new Button
             {
-                Content = "Recall",
-                Width = 82,
-                Height = 32,
-                Tag = marchIndex,
-                Classes = { "secondary" }
-            };
-            recall.Click += (_, _) => MarchRecallRequested?.Invoke(marchIndex);
-            Grid.SetColumn(recall, 4);
-            grid.Children.Add(recall);
+                UpdateHeroes(row, hero1, hero2);
+            }
+            seen.Add(marchIndex);
+            orderedRows.Add(row);
 
-            var hideEta = state is "returning" or "recalling";
-            var startUtc = hideEta ? null : ParseUtc(GetString(march, "start_utc"));
-            var endUtc = hideEta ? null : ParseUtc(GetString(march, "end_utc"));
-            _etaRows.Add((marchIndex, etaLabel, progress, startUtc, endUtc, timeoutEnd, timeoutTotalSeconds));
+            row.Title.Text = $"March #{marchIndex}  -  {state}";
+            row.Target.Text = targetType == 5
+                ? $"Gathering {ResourceName(resourceType)} Lv.{resourceLevel} / node {targetId}"
+                : $"Target type {targetType} / {targetId}";
+            row.Progress.Foreground = Brush(progressState.ForegroundBrushKey);
+            row.Start = hideEta ? null : ParseUtc(GetString(march, "start_utc"));
+            row.End = hideEta ? null : ParseUtc(GetString(march, "end_utc"));
+            row.TimeoutEnd = timeoutEnd;
+            row.TimeoutTotalSeconds = timeoutTotalSeconds;
+        }
 
-            row.Child = grid;
-            MarchList.Children.Add(row);
+        foreach (var stale in _rows.Values.Where(row => !seen.Contains(row.MarchIndex)).ToList())
+        {
+            _rows.Remove(stale.MarchIndex);
+            MarchList.Children.Remove(stale.Root);
+        }
+
+        var desiredOrder = orderedRows.Select(row => row.Root).ToList();
+        if (!MarchList.Children.SequenceEqual(desiredOrder))
+        {
+            MarchList.Children.Clear();
+            foreach (var root in desiredOrder)
+                MarchList.Children.Add(root);
         }
 
         MarchCount.Text = count == 1 ? "1 active march" : $"{count} active marches";
         RecallAllButton.IsEnabled = count > 0;
         RefreshEtaRows();
-        foreach (var progress in newProgressBars)
-            progress.Transitions = FarmProgressState.CreateTransitions();
     }
 
     private void RefreshEtaRows()
     {
         var now = DateTimeOffset.UtcNow;
-        foreach (var (_, label, progress, start, end, timeoutEnd, timeoutTotal) in _etaRows)
+        foreach (var row in _rows.Values)
         {
+            var label = row.Eta;
+            var progress = row.Progress;
+            var start = row.Start;
+            var end = row.End;
+            var timeoutEnd = row.TimeoutEnd;
+            var timeoutTotal = row.TimeoutTotalSeconds;
             if (timeoutEnd is { } deadline && timeoutTotal > 0)
             {
                 var timeoutRemainingSeconds = Math.Max(0, (deadline - now).TotalSeconds);
@@ -212,6 +166,87 @@ public partial class FarmStatusWindow : Window
                 progress.Value = 0;
             }
         }
+    }
+
+    private FarmRow CreateFarmRow(ulong marchIndex, ulong hero1, ulong hero2, FarmProgressMode mode)
+    {
+        var root = new Border
+        {
+            CornerRadius = new Avalonia.CornerRadius(8),
+            Padding = new Avalonia.Thickness(12),
+            BorderBrush = Brush("LineBrush"),
+            BorderThickness = new Avalonia.Thickness(1),
+            Background = Brush("CardGradientBrush")
+        };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,10,*,16,Auto") };
+
+        var heroes = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 4 };
+        heroes.Children.Add(HeroIcon(hero1));
+        if (hero2 != 0)
+            heroes.Children.Add(HeroIcon(hero2));
+        Grid.SetColumn(heroes, 0);
+        grid.Children.Add(heroes);
+
+        var title = new TextBlock { FontWeight = FontWeight.SemiBold };
+        var target = new TextBlock { FontSize = 11, Classes = { "caption" } };
+        var eta = new TextBlock { FontSize = 11, Classes = { "caption" } };
+        var progress = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Value = 0,
+            Height = 4,
+            MinWidth = 220,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+            Foreground = Brush(new FarmProgressState(mode).ForegroundBrushKey),
+            Background = Brush("LineBrush")
+        };
+
+        var info = new StackPanel { Spacing = 2 };
+        Grid.SetColumn(info, 2);
+        info.Children.Add(title);
+        info.Children.Add(target);
+        info.Children.Add(eta);
+        info.Children.Add(progress);
+        grid.Children.Add(info);
+
+        var recall = new Button
+        {
+            Content = "Recall",
+            Width = 82,
+            Height = 32,
+            Tag = marchIndex,
+            Classes = { "secondary" }
+        };
+        recall.Click += (_, _) => MarchRecallRequested?.Invoke(marchIndex);
+        Grid.SetColumn(recall, 4);
+        grid.Children.Add(recall);
+
+        root.Child = grid;
+        return new FarmRow
+        {
+            MarchIndex = marchIndex,
+            Root = root,
+            Heroes = heroes,
+            Title = title,
+            Target = target,
+            Eta = eta,
+            Progress = progress,
+            Hero1 = hero1,
+            Hero2 = hero2
+        };
+    }
+
+    private void UpdateHeroes(FarmRow row, ulong hero1, ulong hero2)
+    {
+        if (row.Hero1 == hero1 && row.Hero2 == hero2)
+            return;
+        row.Hero1 = hero1;
+        row.Hero2 = hero2;
+        row.Heroes.Children.Clear();
+        row.Heroes.Children.Add(HeroIcon(hero1));
+        if (hero2 != 0)
+            row.Heroes.Children.Add(HeroIcon(hero2));
     }
 
     private static DateTimeOffset? ParseUtc(string? value) =>
@@ -310,4 +345,21 @@ public partial class FarmStatusWindow : Window
     private void RecallAll_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => RecallAllRequested?.Invoke();
     private void ResumePaused_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => ResumePausedRequested?.Invoke();
     private void Close_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => Close();
+
+    private sealed class FarmRow
+    {
+        public required ulong MarchIndex { get; init; }
+        public required Border Root { get; init; }
+        public required StackPanel Heroes { get; init; }
+        public required TextBlock Title { get; init; }
+        public required TextBlock Target { get; init; }
+        public required TextBlock Eta { get; init; }
+        public required ProgressBar Progress { get; init; }
+        public required ulong Hero1 { get; set; }
+        public required ulong Hero2 { get; set; }
+        public DateTimeOffset? Start { get; set; }
+        public DateTimeOffset? End { get; set; }
+        public DateTimeOffset? TimeoutEnd { get; set; }
+        public double TimeoutTotalSeconds { get; set; }
+    }
 }
