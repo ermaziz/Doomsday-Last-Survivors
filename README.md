@@ -1,20 +1,18 @@
 # Festical Doomsday Last Survivors Client
 
-Unofficial multi-account manager for **Doomsday: Last Survivors** (Festical Doomsday). **Version 4.6.1**.
+Unofficial multi-account manager for **Doomsday: Last Survivors** (Festical Doomsday). **Version 4.6.2**.
 
 One window for all your accounts: connect them together, run alliance actions, automations and a shared log — with the game protocol, raw TCP client and edge routing written from scratch in C#.
 
 > Unofficial community client — **not** made, endorsed or supported by IGG. Use at your own risk and only with throwaway accounts (see below).
 
-## What's new in 4.6.1
+## What's new in 4.6.2
 
-- **Duplicate-login reconnect delay** — after a duplicate-login kickout (`0x27A5`) the account waits the configured *reconnect after (minutes)* (0 = stay offline) before Auto Connect brings it back, so another device can use the session; set per account in Account Settings or via the bulk Auto Reconnect commands and persisted as `auto_reconnect_duplicate_login_minutes`.
-- **Daily free survivor hire** — full request/reply and banner notices (`0x2909`–`0x290C`, `0x33B7`), a fleet-wide **Auto Survivor Hire** switch, a 30-minute scheduler on connected accounts, and a survivor-hire section in the account statistics window.
-- **Console crash fixed** — the log-flood `Invalid Arrange rectangle` crash is gone (non-virtualized console list, smaller flush batches, deferred scroll, dispatcher exception handler, capped crash log).
-- **Alliance Auto Help** — each account owns and persists its own help mode (`alliance_help_mode`), restored at every connect; daily assist contribution is decoded and logged cumulatively.
-- **Structured JSONL session log** — opt-in `--json-log[=categories]` / `--log-frames` (GUI) and `FESTICAL_JSON_LOG` (CLI) with messages and frames in separate files sharing a `seq`, replacing the old farm-only dumps.
-- **CLI `capture-dump`** — decode a capture's frames with filters and compact/brief/summary output.
-- Full list: [docs/release-notes-v4.6.1.md](docs/release-notes-v4.6.1.md).
+- **Auto Farm lifecycle reliability** — speculative marches are recalled with `MoveBack` and kept tracked until real home evidence; the per-slot state is unified in `FarmSlotLedger`; manual recall pauses the slot until a visible **Resume** button appears after the march is home.
+- **Auto Farm status panel** — ETA timing refreshes on node arrival, recalling/returning show no ETA, and timeout states display a countdown progress bar (orange for timeout, green for normal progress).
+- **Version display** — UI and API server derive their version from the built assembly, with a single version source in `Directory.Build.props`.
+- **Selection header** — hidden unless the account selection is partial.
+- Full list: [docs/release-notes-v4.6.2.md](docs/release-notes-v4.6.2.md).
 
 ## Features
 
