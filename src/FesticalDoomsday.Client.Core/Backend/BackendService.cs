@@ -2012,7 +2012,11 @@ public sealed class BackendService : IDisposable
             public int TargetDataAttempts;
             public DateTime? ReturningSinceUtc;
             public DateTime? LastRecallUtc;
+            public DateTime? NoEtaSinceUtc = DateTime.UtcNow;
         }
+
+        private static readonly TimeSpan FarmMarchRecallTimeout = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan FarmMarchNoEtaTimeout = TimeSpan.FromSeconds(120);
         private readonly Dictionary<ulong, FarmMarchCheckState> _farmMarchChecks = new();
         private readonly Dictionary<ulong, ulong> _farmMapMarchIndexes = new();
         private readonly Dictionary<ulong, (long X, long Y, DateTime SeenUtc)> _farmSeenStopEntities = new();
@@ -10490,6 +10494,7 @@ public sealed class BackendService : IDisposable
             var check = CheckStateLocked(marchIndex, marchEntityId);
             check.TargetDataAttempts = 0;
             check.ReturningSinceUtc = null;
+            check.NoEtaSinceUtc = null;
         }
 
         /// <summary>Ask the server for fresh target/collect timing and remember the pending request.</summary>
@@ -10606,7 +10611,7 @@ public sealed class BackendService : IDisposable
 
                     if (check.LastRecallUtc is { } lastRecall)
                     {
-                        if (now - lastRecall >= TimeSpan.FromSeconds(60))
+                        if (now - lastRecall >= FarmMarchRecallTimeout)
                         {
                             sendRecall = true;
                             recallReason = "recall_timeout";
@@ -10620,6 +10625,7 @@ public sealed class BackendService : IDisposable
                     {
                         check.TargetDataAttempts = 0;
                         check.ReturningSinceUtc = null;
+                        check.NoEtaSinceUtc = null;
                         if (march.MarchEntityId != 0)
                             _farmMarchPhases[march.MarchEntityId] =
                                 startUtc is { } start && start <= now ? "gathering" : "marching";
@@ -10628,10 +10634,11 @@ public sealed class BackendService : IDisposable
                     else if (endUtc is { } ended && ended <= now)
                     {
                         check.TargetDataAttempts = 0;
+                        check.NoEtaSinceUtc = null;
                         check.ReturningSinceUtc ??= now;
                         if (march.MarchEntityId != 0)
                             _farmMarchPhases[march.MarchEntityId] = "returning";
-                        if (now - check.ReturningSinceUtc.Value < TimeSpan.FromSeconds(60))
+                        if (now - check.ReturningSinceUtc.Value < FarmMarchRecallTimeout)
                             continue;
                         sendRecall = true;
                         recallReason = "returning_timeout";
@@ -10639,6 +10646,7 @@ public sealed class BackendService : IDisposable
                     else
                     {
                         check.ReturningSinceUtc = null;
+                        check.NoEtaSinceUtc ??= now;
                         check.TargetDataAttempts++;
                         if (check.TargetDataAttempts >= 2)
                         {
@@ -10669,6 +10677,7 @@ public sealed class BackendService : IDisposable
                         if (march.MarchEntityId != 0)
                             _farmMarchPhases[march.MarchEntityId] = "recalling";
                         check.LastRecallUtc = now;
+                        check.NoEtaSinceUtc = null;
                     }
                 }
 
@@ -12483,6 +12492,29 @@ public sealed class BackendService : IDisposable
                     var hideEta = state is "returning" or "recalling";
                     var showStartUtc = hideEta ? null : startUtc;
                     var showEndUtc = hideEta ? null : endUtc;
+                    int? timeoutSeconds = null;
+                    int? timeoutTotalSeconds = null;
+                    if (showEndUtc is null && state is "marching" or "returning" or "recalling")
+                    {
+                        var check = CheckStateLocked(march.MarchIndex, march.MarchEntityId);
+                        if (state == "marching" && check.NoEtaSinceUtc is null)
+                            check.NoEtaSinceUtc = nowForMarch;
+                        DateTime? timeoutStart = state switch
+                        {
+                            "recalling" => check.LastRecallUtc,
+                            "returning" => check.ReturningSinceUtc ??
+                                (endUtc is { } endedAt && endedAt <= nowForMarch ? endedAt : null),
+                            _ => check.NoEtaSinceUtc
+                        };
+                        if (timeoutStart is { } started)
+                        {
+                            var total = state == "marching" ? FarmMarchNoEtaTimeout : FarmMarchRecallTimeout;
+                            var remaining = total - (nowForMarch - started);
+                            var totalSeconds = (int)Math.Ceiling(total.TotalSeconds);
+                            timeoutTotalSeconds = totalSeconds;
+                            timeoutSeconds = Math.Clamp((int)Math.Ceiling(remaining.TotalSeconds), 0, totalSeconds);
+                        }
+                    }
 
                     marchData.Add(new JsonObject
                     {
@@ -12501,6 +12533,12 @@ public sealed class BackendService : IDisposable
                         ["end_utc"] = showEndUtc?.ToString("O", CultureInfo.InvariantCulture),
                         ["eta_seconds"] = showEndUtc is { } etaEnd
                             ? JsonValue.Create(Math.Max(0, (int)Math.Ceiling((etaEnd - nowForMarch).TotalSeconds)))
+                            : null,
+                        ["timeout_seconds"] = timeoutSeconds is { } timeoutRemaining
+                            ? JsonValue.Create(timeoutRemaining)
+                            : null,
+                        ["timeout_total_seconds"] = timeoutTotalSeconds is { } timeoutTotal
+                            ? JsonValue.Create(timeoutTotal)
                             : null,
                         ["hero1"] = march.Hero1,
                         ["hero2"] = march.Hero2,
@@ -13350,6 +13388,7 @@ public sealed class BackendService : IDisposable
                         var check = CheckStateLocked(marchIndex, marchEntityId);
                         check.TargetDataAttempts = 0;
                         check.ReturningSinceUtc = null;
+                        check.NoEtaSinceUtc = null;
                     }
                     if (!_farmMarchPhases.TryGetValue(marchEntityId, out var existingPhase)
                         || existingPhase != "returning")

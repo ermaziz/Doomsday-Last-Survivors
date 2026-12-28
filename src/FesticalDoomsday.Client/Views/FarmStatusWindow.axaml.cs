@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Avalonia.Animation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Threading;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -16,7 +18,8 @@ public partial class FarmStatusWindow : Window
     public event Action? RecallAllRequested;
     public event Action? ResumePausedRequested;
 
-    private readonly List<(TextBlock Label, ProgressBar Progress, DateTimeOffset? Start, DateTimeOffset? End)> _etaRows = [];
+    private readonly List<(TextBlock Label, ProgressBar Progress, DateTimeOffset? Start, DateTimeOffset? End,
+        DateTimeOffset? TimeoutEnd, double TimeoutTotalSeconds)> _etaRows = [];
     private readonly DispatcherTimer _etaTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     public FarmStatusWindow() : this(null)
@@ -63,6 +66,11 @@ public partial class FarmStatusWindow : Window
             var resourceType = GetUInt32(march, "resource_type");
             var resourceLevel = GetUInt32(march, "resource_level");
             var eta = GetUInt64(march, "eta_seconds");
+            var timeoutSeconds = GetUInt64(march, "timeout_seconds");
+            var timeoutTotalSeconds = GetUInt64(march, "timeout_total_seconds");
+            var timeoutEnd = timeoutSeconds > 0 && timeoutTotalSeconds > 0
+                ? (DateTimeOffset?)DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds)
+                : null;
             var state = GetString(march, "state") ?? "marching";
 
             var row = new Border
@@ -133,9 +141,10 @@ public partial class FarmStatusWindow : Window
             Grid.SetColumn(recall, 4);
             grid.Children.Add(recall);
 
-            var startUtc = state == "returning" ? null : ParseUtc(GetString(march, "start_utc"));
-            var endUtc = state == "returning" ? null : ParseUtc(GetString(march, "end_utc"));
-            _etaRows.Add((etaLabel, progress, startUtc, endUtc));
+            var hideEta = state is "returning" or "recalling";
+            var startUtc = hideEta ? null : ParseUtc(GetString(march, "start_utc"));
+            var endUtc = hideEta ? null : ParseUtc(GetString(march, "end_utc"));
+            _etaRows.Add((etaLabel, progress, startUtc, endUtc, timeoutEnd, timeoutTotalSeconds));
 
             row.Child = grid;
             MarchList.Children.Add(row);
@@ -144,13 +153,32 @@ public partial class FarmStatusWindow : Window
         MarchCount.Text = count == 1 ? "1 active march" : $"{count} active marches";
         RecallAllButton.IsEnabled = count > 0;
         RefreshEtaRows();
+        foreach (var row in _etaRows)
+        {
+            row.Progress.Transitions = new Transitions
+            {
+                new DoubleTransition
+                {
+                    Property = RangeBase.ValueProperty,
+                    Duration = TimeSpan.FromSeconds(1)
+                }
+            };
+        }
     }
 
     private void RefreshEtaRows()
     {
         var now = DateTimeOffset.UtcNow;
-        foreach (var (label, progress, start, end) in _etaRows)
+        foreach (var (label, progress, start, end, timeoutEnd, timeoutTotal) in _etaRows)
         {
+            if (timeoutEnd is { } deadline && timeoutTotal > 0)
+            {
+                var timeoutRemainingSeconds = Math.Max(0, (deadline - now).TotalSeconds);
+                progress.Value = Math.Clamp(timeoutRemainingSeconds / timeoutTotal * 100, 0, 100);
+                label.Text = "ETA unavailable";
+                continue;
+            }
+
             if (end is not { } endUtc)
             {
                 label.Text = "ETA unavailable";

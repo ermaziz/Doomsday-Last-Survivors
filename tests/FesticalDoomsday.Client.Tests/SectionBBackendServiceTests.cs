@@ -1512,6 +1512,8 @@ public class SectionBBackendServiceTests
             times[77] = (now.AddMinutes(-1), now.AddMinutes(30));
             var phases = (Dictionary<ulong, string>)GetField(account, "_farmMarchPhases")!;
             phases[77] = "recalling";
+            var check = Invoke(account, "CheckStateLocked", 2UL, 77UL)!;
+            SetField(check, "LastRecallUtc", DateTime.UtcNow.AddSeconds(-15));
 
             Invoke(account, "EmitAutoFarmState");
 
@@ -1524,6 +1526,8 @@ public class SectionBBackendServiceTests
             Assert.Null(march["eta_seconds"]);
             Assert.Null(march["start_utc"]);
             Assert.Null(march["end_utc"]);
+            Assert.Equal(60, march["timeout_total_seconds"]!.GetValue<int>());
+            Assert.InRange(march["timeout_seconds"]!.GetValue<int>(), 1, 60);
             Assert.Equal("recalling", payload["slots"]!.AsArray()[0]!["state"]!.GetValue<string>());
         }
         finally

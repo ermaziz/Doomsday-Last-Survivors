@@ -328,6 +328,10 @@ The Auto Farm window asks the backend for a `farm_state` snapshot when it opens
   cooldown / off` — plus composition and target position;
 - `marches`: the reconciled MapData army list — `MarchIndex`,
   `MarchEntityId`, `state`, target, position, timing/ETA, heroes and troops.
+  When `marching` has no ETA, or in `returning`/`recalling`, it also carries
+  `timeout_seconds` and `timeout_total_seconds` (120 s no-ETA budget, 60 s
+  returning/recall retry). The panel draws the progress bar as remaining
+  timeout (100% → 0); when ETA arrives the bar returns to normal ETA.
 
 The panel displays server march state, not just the slot's local node machine.
 The account card/Live chip counts the authoritative active `marches` array.
