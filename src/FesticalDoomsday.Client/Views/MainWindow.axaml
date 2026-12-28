@@ -197,7 +197,7 @@
                                VerticalAlignment="Center" />
                 </StackPanel>
 
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+                <StackPanel x:Name="SelectionHeader" Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
                     <TextBlock Text="|" Classes="caption" VerticalAlignment="Center" Opacity="0.55" />
                     <TextBlock Classes="sectionTitle" Text="{loc:Loc Key=SelectionTitle}" VerticalAlignment="Center" />
                     <TextBlock x:Name="SelectionSummary" Classes="caption" TextTrimming="CharacterEllipsis"

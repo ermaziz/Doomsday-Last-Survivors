@@ -1698,6 +1698,8 @@ public partial class MainWindow : Window
 
         var total = _accounts.Count;
         var selectedCount = selectedAccounts.Count;
+        var showSelectionSummary = selectedCount > 0 && selectedCount < total;
+        SelectionHeader.IsVisible = showSelectionSummary;
 
         if (total == 0)
         {
@@ -1713,7 +1715,7 @@ public partial class MainWindow : Window
                 connectingTotal, offlineTotal);
 
             var selectionSummary = string.Empty;
-            if (selectedCount > 0)
+            if (showSelectionSummary)
             {
                 var connectedSelected = selectedAccounts.Count(account => account.IsConnected);
                 var connectingSelected = selectedAccounts.Count(account => account.IsConnecting);
