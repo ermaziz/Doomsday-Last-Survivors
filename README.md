@@ -39,9 +39,9 @@ From [Releases](https://github.com/madcowzz/festical-doomsday-last-survivors-cli
 | Platform | Archive |
 | --- | --- |
 | Windows x64 | `FesticalDoomsdayClient-windows-x64.7z` (+ separate `...Wpf-windows-x64.7z`) |
-| Linux x64 | `FesticalDoomsdayClient-linux-x64.7z` |
+| Linux x64 / arm64 | `FesticalDoomsdayClient-linux-x64.7z` / `FesticalDoomsdayClient-linux-arm64.7z` |
 | macOS arm64 / x64 | `FesticalDoomsdayClient-macos-arm64.7z` / `FesticalDoomsdayClient-macos-x64.7z` |
-| Headless API Server | `FesticalDoomsdayServer-{windows-x64,linux-x64,macos-arm64,macos-x64}.7z` (includes default `setting.json`) |
+| Headless API Server | `FesticalDoomsdayServer-{windows-x64,linux-x64,linux-arm64,macos-arm64,macos-x64}.7z` (includes default `setting.json`) |
 | Shared Core for developers | `FesticalDoomsday.Client.Core-net10.0.zip` and `FesticalDoomsday.Client.Core-net10.0.nupkg` |
 
 Unpack and run the executable. CLI builds (`...Cli-...7z`) are also published.

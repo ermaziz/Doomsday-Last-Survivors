@@ -49,6 +49,13 @@ jobs:
             archive: FesticalDoomsdayClient-linux-x64.7z
             cli_archive: FesticalDoomsdayClient.Cli-linux-x64.7z
             server_archive: FesticalDoomsdayServer-linux-x64.7z
+          - name: Linux arm64
+            os: ubuntu-latest
+            rid: linux-arm64
+            folder: linux-arm64
+            archive: FesticalDoomsdayClient-linux-arm64.7z
+            cli_archive: FesticalDoomsdayClient.Cli-linux-arm64.7z
+            server_archive: FesticalDoomsdayServer-linux-arm64.7z
           - name: macOS arm64
             os: macos-15
             rid: osx-arm64
@@ -411,14 +418,17 @@ jobs:
           expected=(
             "FesticalDoomsdayClient-windows-x64.7z"
             "FesticalDoomsdayClient-linux-x64.7z"
+            "FesticalDoomsdayClient-linux-arm64.7z"
             "FesticalDoomsdayClient-macos-arm64.7z"
             "FesticalDoomsdayClient-macos-x64.7z"
             "FesticalDoomsdayClient.Cli-windows-x64.7z"
             "FesticalDoomsdayClient.Cli-linux-x64.7z"
+            "FesticalDoomsdayClient.Cli-linux-arm64.7z"
             "FesticalDoomsdayClient.Cli-macos-arm64.7z"
             "FesticalDoomsdayClient.Cli-macos-x64.7z"
             "FesticalDoomsdayServer-windows-x64.7z"
             "FesticalDoomsdayServer-linux-x64.7z"
+            "FesticalDoomsdayServer-linux-arm64.7z"
             "FesticalDoomsdayServer-macos-arm64.7z"
             "FesticalDoomsdayServer-macos-x64.7z"
             "FesticalDoomsdayClient.Wpf-windows-x64.7z"

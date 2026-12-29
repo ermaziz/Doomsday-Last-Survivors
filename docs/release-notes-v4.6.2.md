@@ -32,3 +32,6 @@
 
 - Release workflow now passes the resolved tag version to every publish job
   and validates tag/version props consistently.
+- Added **Linux arm64** builds for the client, CLI and API Server
+  (`FesticalDoomsdayClient-linux-arm64.7z`, `FesticalDoomsdayClient.Cli-linux-arm64.7z`,
+  `FesticalDoomsdayServer-linux-arm64.7z`).
