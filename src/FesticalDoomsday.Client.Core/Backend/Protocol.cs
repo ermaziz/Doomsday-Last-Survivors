@@ -1204,6 +1204,19 @@ public static class Protocol
     public const ushort EnterGame = 0x27A1;
     public const ushort EnterGameReply = 0x27A2;
 
+    public const ushort TaskInfoRequest = 0x27FA;
+    public const ushort TaskInfoReply = 0x27FB;
+    public const ushort TaskMainTaskUpdateNotice = 0x27FC;
+    public const ushort TaskOpenChapterNotice = 0x290D;
+    public const ushort TaskChapterAwardRequest = 0x290E;
+    public const ushort TaskChapterAwardReply = 0x290F;
+    public const ushort TaskBranchTaskUpdateNotice = 0x2938;
+    public const ushort TaskDailyTaskUpdateNotice = 0x293B;
+    public const ushort TaskBatchMainTaskAwardRequest = 0x3209;
+    public const ushort TaskBatchMainTaskAwardReply = 0x320A;
+    public const ushort MistRequest = 0x29A7;
+    public const ushort MistOpenNotice = 0x29AB;
+    public const ushort MistCleanNotice = 0x29AC;
     public const ushort NoviceRecord = 0x2C96;
     public const ushort NoviceRecordAck = 0x2C97;
     public const ushort PlayerAllNoviceRecordNotice = 0x2C98;
