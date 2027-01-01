@@ -59,10 +59,31 @@ jobs:
           if (-not (Test-Path (Join-Path $dst "Il2CppDumper.dll"))) {
             throw "Il2CppDumper.dll is missing."
           }
+      - name: Add Simplified Chinese quick start
+        shell: pwsh
+        run: |
+          @'
+          Windows x64 独立运行版
+
+          1. 将压缩包完整解压到一个独立文件夹。
+          2. 双击运行 FesticalDoomsdayClient.exe。
+          3. 本程序已包含 .NET 运行时，无需另外安装 .NET。
+          4. “直接登录”需要 Microsoft Edge WebView2 Runtime；若系统未安装，程序会提示自动安装。
+          5. 添加账号时可使用 IGG 直接登录，或导入现有账号 JSON / 网络抓包文件。
+
+          安全提示：
+          - 账号 JSON 包含有效登录会话凭据，请勿发送给他人或上传到公开网盘。
+          - 自动化功能可能触发游戏风控，请自行评估风险。
+          - 建议先使用测试账号验证功能。
+          '@ | Set-Content -LiteralPath "artifacts/windows-x64/使用说明.txt" -Encoding utf8
+
       - name: Package
         shell: pwsh
         run: |
           Compress-Archive -Path "artifacts/windows-x64/*" -DestinationPath "artifacts/FesticalDoomsdayClient-windows-x64.zip" -Force
+          if (-not (Test-Path "artifacts/FesticalDoomsdayClient-windows-x64.zip")) {
+            throw "Windows x64 package was not created."
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: FesticalDoomsdayClient-windows-x64
