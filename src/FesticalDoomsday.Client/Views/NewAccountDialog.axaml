@@ -39,7 +39,7 @@
                     CornerRadius="14" Padding="16,14">
                 <Grid RowDefinitions="Auto,8,Auto">
                     <Button x:Name="DirectLoginButton" Grid.Row="0"
-                            HorizontalAlignment="Stretch" Content="IGG Login" />
+                            HorizontalAlignment="Stretch" Content="{loc:Loc Key=IggLogin}" />
                     <Grid Grid.Row="2" ColumnDefinitions="*,8,*">
                         <Button x:Name="BuildCaptureButton" Grid.Column="0"
                                 Classes="secondary" HorizontalAlignment="Stretch"
