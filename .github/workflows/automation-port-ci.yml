@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/a-automation-port-v4.6.2
+      - feature/automation-port-v4.6.2-impl
   workflow_dispatch:
 
 permissions:
