@@ -2157,6 +2157,30 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool SendAutoTrainPlan(AccountSession account)
+    {
+        if (!account.IsConnected)
+            return false;
+
+        var plan = new
+        {
+            barracks = account.AutoTrain.Barracks.Select((barrack, index) => new
+            {
+                troop_type = (uint)(index + 1),
+                enabled = barrack.Enabled,
+                troop_id = barrack.TroopId,
+                batch_count = barrack.BatchCount
+            }).ToArray()
+        };
+        return TrySendToBackend(account, new
+        {
+            action = "training_start",
+            account = account.CapturePath,
+            count = 0,
+            plan
+        });
+    }
+
     private void StartAutoTrainSelected_Click(object? sender, RoutedEventArgs e)
     {
         var connected = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
@@ -2169,23 +2193,16 @@ public partial class MainWindow : Window
         var sent = 0;
         foreach (var account in connected)
         {
-            var plan = new
+            account.AutoTrain.Enabled = true;
+            try
             {
-                barracks = account.AutoTrain.Barracks.Select((barrack, index) => new
-                {
-                    troop_type = (uint)(index + 1),
-                    enabled = barrack.Enabled,
-                    troop_id = barrack.TroopId,
-                    batch_count = barrack.BatchCount
-                }).ToArray()
-            };
-            if (TrySendToBackend(account, new
-                {
-                    action = "training_start",
-                    account = account.CapturePath,
-                    count = 0,
-                    plan
-                }))
+                _autoTrainPlanStore.Save(AutoTrainPlanStore.KeyFor(account.CapturePath), account.AutoTrain);
+            }
+            catch (Exception ex)
+            {
+                AddLog(account.Name + ": " + ex.Message, "error");
+            }
+            if (SendAutoTrainPlan(account))
                 sent++;
         }
 
@@ -2195,11 +2212,20 @@ public partial class MainWindow : Window
 
     private void StopAutoTrainSelected_Click(object? sender, RoutedEventArgs e)
     {
-        var connected = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
+        var targets = GetSelectedAccounts();
         var sent = 0;
-        foreach (var account in connected)
+        foreach (var account in targets)
         {
-            if (TrySendToBackend(account, new
+            account.AutoTrain.Enabled = false;
+            try
+            {
+                _autoTrainPlanStore.Save(AutoTrainPlanStore.KeyFor(account.CapturePath), account.AutoTrain);
+            }
+            catch (Exception ex)
+            {
+                AddLog(account.Name + ": " + ex.Message, "error");
+            }
+            if (account.IsConnected && TrySendToBackend(account, new
                 {
                     action = "training_stop",
                     account = account.CapturePath
@@ -2891,6 +2917,8 @@ public partial class MainWindow : Window
                         if (account.AutoFarm.Enabled && account.FarmReady)
                             account.AutoFarm.Enabled = true;
                         SendAutoFarmPlan(account);
+                        if (account.AutoTrain.Enabled)
+                            SendAutoTrainPlan(account);
                         if (account.RefineryAutoEnabled)
                         {
                             TrySendToBackend(account, new
