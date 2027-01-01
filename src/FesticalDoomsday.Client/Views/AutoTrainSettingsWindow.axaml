@@ -1,0 +1,74 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
+        x:Class="FesticalDoomsday.Client.Views.AutoTrainSettingsWindow"
+        Title="{loc:Loc Key=AutoTrainSettingsTitle}"
+        Width="650" SizeToContent="Height" CanResize="False"
+        ShowInTaskbar="False" WindowDecorations="None"
+        TransparencyLevelHint="Transparent" FontFamily="Inter"
+        WindowStartupLocation="CenterOwner" Background="Transparent"
+        Foreground="{StaticResource InkBrush}">
+    <Border CornerRadius="16" ClipToBounds="True" Background="{StaticResource WindowBackgroundBrush}">
+        <Grid Margin="20" RowDefinitions="Auto,14,Auto,14,Auto">
+            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto">
+                <Border Width="46" Height="46" CornerRadius="14" Background="{StaticResource AccentLightBrush}">
+                    <TextBlock Text="⚔" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <StackPanel Grid.Column="1" Margin="13,0">
+                    <TextBlock Text="{loc:Loc Key=AutoTrainSettingsTitle}" FontSize="19" FontWeight="Bold" />
+                    <TextBlock x:Name="AccountText" Classes="caption" />
+                </StackPanel>
+                <Button Grid.Column="2" Classes="ghost" Content="✕" Width="30" Height="30" Padding="0" Click="Cancel_Click" />
+            </Grid>
+            <Border Grid.Row="2" Background="{StaticResource CardGradientBrush}" BorderBrush="{StaticResource LineBrush}"
+                    BorderThickness="1" CornerRadius="14" Padding="14">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{loc:Loc Key=AutoTrainSettingsHint}" Classes="caption" TextWrapping="Wrap" />
+                    <Grid ColumnDefinitions="1.25*,Auto,1*,1*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="9">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Loc Key=AutoTrainBarrack}" FontWeight="Bold" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{loc:Loc Key=AutoTrainEnabled}" FontWeight="Bold" />
+                        <TextBlock Grid.Row="0" Grid.Column="2" Text="{loc:Loc Key=AutoTrainTier}" FontWeight="Bold" />
+                        <TextBlock Grid.Row="0" Grid.Column="3" Text="{loc:Loc Key=AutoTrainCount}" FontWeight="Bold" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Loc Key=AutoTrainInfantry}" VerticalAlignment="Center" />
+                        <CheckBox x:Name="Enabled1" Grid.Row="1" Grid.Column="1" IsChecked="True" HorizontalAlignment="Center" />
+                        <ComboBox x:Name="Tier1" Grid.Row="1" Grid.Column="2" SelectedIndex="0" MinWidth="140">
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTierAuto}" />
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTier1}" />
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTier2}" />
+                        </ComboBox>
+                        <TextBox x:Name="Count1" Grid.Row="1" Grid.Column="3" Text="0" />
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:Loc Key=AutoTrainRanged}" VerticalAlignment="Center" />
+                        <CheckBox x:Name="Enabled2" Grid.Row="2" Grid.Column="1" IsChecked="True" HorizontalAlignment="Center" />
+                        <ComboBox x:Name="Tier2" Grid.Row="2" Grid.Column="2" SelectedIndex="0" MinWidth="140">
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTierAuto}" />
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTier1}" />
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTier2}" />
+                        </ComboBox>
+                        <TextBox x:Name="Count2" Grid.Row="2" Grid.Column="3" Text="0" />
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="{loc:Loc Key=AutoTrainCavalry}" VerticalAlignment="Center" />
+                        <CheckBox x:Name="Enabled3" Grid.Row="3" Grid.Column="1" IsChecked="True" HorizontalAlignment="Center" />
+                        <ComboBox x:Name="Tier3" Grid.Row="3" Grid.Column="2" SelectedIndex="0" MinWidth="140">
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTierAuto}" />
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTier1}" />
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTier2}" />
+                        </ComboBox>
+                        <TextBox x:Name="Count3" Grid.Row="3" Grid.Column="3" Text="0" />
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="{loc:Loc Key=AutoTrainSiege}" VerticalAlignment="Center" />
+                        <CheckBox x:Name="Enabled4" Grid.Row="4" Grid.Column="1" IsChecked="True" HorizontalAlignment="Center" />
+                        <ComboBox x:Name="Tier4" Grid.Row="4" Grid.Column="2" SelectedIndex="0" MinWidth="140">
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTierAuto}" />
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTier1}" />
+                            <ComboBoxItem Content="{loc:Loc Key=AutoTrainTier2}" />
+                        </ComboBox>
+                        <TextBox x:Name="Count4" Grid.Row="4" Grid.Column="3" Text="0" />
+                    </Grid>
+                    <TextBlock Text="{loc:Loc Key=AutoTrainCountHint}" Classes="caption" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+            <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+                <Button Classes="secondary" Content="{loc:Loc Key=DialogCancel}" Click="Cancel_Click" />
+                <Button Classes="primary" Content="{loc:Loc Key=AutoTrainSave}" Click="Save_Click" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>
