@@ -3504,15 +3504,28 @@ public partial class MainWindow : Window
                     var trainingMessage = GetString(message, "message") ?? string.Empty;
                     var trainingEnabled = message.TryGetProperty("enabled", out var trainingEnabledValue) &&
                                           trainingEnabledValue.ValueKind == JsonValueKind.True;
-                    account.SetAutoTrainState(trainingEnabled, trainingStatus, trainingMessage);
-                    if (trainingMessage.Length > 0)
+                    var trainingDisplayMessage = trainingStatus switch
+                    {
+                        "started" => Localizer.Instance["AutoTrainStateStarted"],
+                        "training" => Localizer.Instance["AutoTrainStateTraining"],
+                        "collecting" => Localizer.Instance["AutoTrainStateCollecting"],
+                        "waiting_barracks" => Localizer.Instance["AutoTrainStateWaitingBarracks"],
+                        "waiting_resources" => Localizer.Instance["AutoTrainStateWaitingResources"],
+                        "no_troop_config" => Localizer.Instance["AutoTrainStateNoTroopConfig"],
+                        "rejected" => Localizer.Instance.Format("AutoTrainStateRejected", trainingMessage),
+                        "stopped" => Localizer.Instance["AutoTrainStateStopped"],
+                        "disconnected" => Localizer.Instance["AutoTrainStateDisconnected"],
+                        _ => trainingMessage
+                    };
+                    account.SetAutoTrainState(trainingEnabled, trainingStatus, trainingDisplayMessage);
+                    if (trainingDisplayMessage.Length > 0)
                     {
                         var trainingLogLevel = trainingStatus is "rejected" or "waiting_resources" or "waiting_barracks" or "no_troop_config"
                             ? "warn"
                             : trainingStatus is "started" or "training" or "collecting"
                                 ? "success"
                                 : "info";
-                        AddLog(prefix + trainingMessage, trainingLogLevel);
+                        AddLog(prefix + trainingDisplayMessage, trainingLogLevel);
                     }
                     return;
                 }
