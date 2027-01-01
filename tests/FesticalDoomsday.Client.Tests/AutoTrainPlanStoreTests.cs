@@ -40,6 +40,22 @@ public sealed class AutoTrainPlanStoreTests
     }
 
     [Fact]
+    public void BackendCommand_ParsesPerBarracksTrainingPlan()
+    {
+        const string json = """{"action":"training_start","count":0,"plan":{"barracks":[{"troop_type":1,"enabled":false,"troop_id":101,"batch_count":500}]}}""";
+        var command = BackendCommand.Parse(json);
+
+        Assert.NotNull(command);
+        Assert.Equal("training_start", command!.Action);
+        Assert.NotNull(command.TrainingPlan);
+        var barrack = Assert.Single(command.TrainingPlan!.Value.GetProperty("barracks").EnumerateArray());
+        Assert.Equal(1u, barrack.GetProperty("troop_type").GetUInt32());
+        Assert.False(barrack.GetProperty("enabled").GetBoolean());
+        Assert.Equal(101u, barrack.GetProperty("troop_id").GetUInt32());
+        Assert.Equal(500u, barrack.GetProperty("batch_count").GetUInt32());
+    }
+
+    [Fact]
     public void Clone_CopiesEveryBarracksWithoutSharingMutableRows()
     {
         var source = new AutoTrainSettings();
