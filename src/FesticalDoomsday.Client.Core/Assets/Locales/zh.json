@@ -742,6 +742,18 @@
     "HelpModeDisabledShort": "禁用",
     "HelpModeHumanShort": "拟人",
     "TextInvalidInput": "输入无效。",
-    "MenuActions": "操作"
+    "MenuActions": "操作",
+    "AutoReconnect": "自动重新连接",
+    "MenuEnableAutoReconnect": "启用自动重新连接",
+    "MenuDisableAutoReconnect": "禁用自动重新连接",
+    "TextAutoReconnectSetForSelected": "已为选中的 {1} 个账号{0}自动重新连接",
+    "ReconnectTimeout": "重新连接超时（秒）",
+    "ReconnectRetries": "最大重连次数",
+    "ReconnectDuplicateLogin": "检测到重复登录后，延迟重新连接（分钟，0 表示关闭）",
+    "SelectionSummary": "已选择：{0} 个在线 · {1} 个连接中 · {2} 个离线",
+    "SelectionTitle": "选择",
+    "FarmingOutCount": "正在外出采集：{0} 支队伍",
+    "AutoFarmSlotSummaryNode": "负载 {0} · 目标等级 {2} 的 {1}% = {3}",
+    "AutoFarmSlotSummaryAuto": "负载 {0} · 自动等级 {2} 的 {1}% = {3}"
   }
 }
