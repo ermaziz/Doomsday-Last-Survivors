@@ -1871,42 +1871,6 @@ public static class Protocol
         Pack(NoviceRecord,
             FVarint(LayoutField("MsgCL2GSNoviceRecordRequest", "GuideId", 1), guideId));
 
-    public static byte[] BuildGuildAssistListRequest() => Pack(GuildAssistListRequest);
-    public static byte[] BuildMailOperatorRequest(
-        IReadOnlyList<ulong> mailIds,
-        MailOperatorAction action = MailOperatorAction.Read)
-    {
-        if (mailIds is null || mailIds.Count == 0 || mailIds.Any(id => id == 0))
-            throw new ArgumentException("At least one nonzero mail id is required.", nameof(mailIds));
-        if (action is not MailOperatorAction.Read and not MailOperatorAction.Collect and not MailOperatorAction.Extract)
-            throw new ArgumentOutOfRangeException(nameof(action));
-
-        const string message = "MsgCL2GSMailOperatorRequest";
-        var parts = mailIds.Distinct()
-            .Select(id => FVarint(LayoutField(message, "Id", 1), id))
-            .ToList();
-        parts.Add(FVarint(LayoutField(message, "ReadFlag", 2), (uint)action));
-        return Pack(MailOperatorRequest, Concat(parts.ToArray()));
-    }
-
-    public static byte[] BuildMailListRequest(IReadOnlyList<ulong> mailIds)
-    {
-        if (mailIds is null || mailIds.Count == 0 || mailIds.Any(id => id == 0))
-            throw new ArgumentException("At least one nonzero mail id is required.", nameof(mailIds));
-
-        const string message = "MsgCL2GSMailListRequest";
-        var packedIds = Concat(mailIds.Distinct().Select(EncVarint).ToArray());
-        return Pack(MailListRequest, FBytes(LayoutField(message, "Id", 1), packedIds));
-    }
-
-    public static byte[] BuildNoviceRecordStep(uint stepId)
-    {
-        if (stepId == 0)
-            throw new ArgumentOutOfRangeException(nameof(stepId));
-        return Pack(NoviceRecordStep,
-            FVarint(LayoutField("MsgCL2GSNoviceRecordStepRequest", "StepId", 1), stepId));
-    }
-
     public static byte[] BuildTaskCityCostRequest(uint taskId)
     {
         if (taskId == 0)
@@ -2008,6 +1972,43 @@ public static class Protocol
                 LayoutEnumUInt("Protomsg.ClientActionResultType", "KClientActionResultSuccess", 1))));
     }
 
+    public static byte[] BuildNoviceRecordStep(uint stepId)
+    {
+        if (stepId == 0)
+            throw new ArgumentOutOfRangeException(nameof(stepId));
+        return Pack(NoviceRecordStep,
+            FVarint(LayoutField("MsgCL2GSNoviceRecordStepRequest", "StepId", 1), stepId));
+    }
+
+    public static byte[] BuildMailListRequest(IReadOnlyList<ulong> mailIds)
+    {
+        if (mailIds is null || mailIds.Count == 0 || mailIds.Any(id => id == 0))
+            throw new ArgumentException("At least one nonzero mail id is required.", nameof(mailIds));
+
+        const string message = "MsgCL2GSMailListRequest";
+        var packedIds = Concat(mailIds.Distinct().Select(EncVarint).ToArray());
+        return Pack(MailListRequest, FBytes(LayoutField(message, "Id", 1), packedIds));
+    }
+
+
+    public static byte[] BuildMailOperatorRequest(
+        IReadOnlyList<ulong> mailIds,
+        MailOperatorAction action = MailOperatorAction.Read)
+    {
+        if (mailIds is null || mailIds.Count == 0 || mailIds.Any(id => id == 0))
+            throw new ArgumentException("At least one nonzero mail id is required.", nameof(mailIds));
+        if (action is not MailOperatorAction.Read and not MailOperatorAction.Collect and not MailOperatorAction.Extract)
+            throw new ArgumentOutOfRangeException(nameof(action));
+
+        const string message = "MsgCL2GSMailOperatorRequest";
+        var parts = mailIds.Distinct()
+            .Select(id => FVarint(LayoutField(message, "Id", 1), id))
+            .ToList();
+        parts.Add(FVarint(LayoutField(message, "ReadFlag", 2), (uint)action));
+        return Pack(MailOperatorRequest, Concat(parts.ToArray()));
+    }
+
+    public static byte[] BuildGuildAssistListRequest() => Pack(GuildAssistListRequest);
 
     public static byte[] BuildGuildBaseInfoRequest() => Pack(GuildBaseInfoRequest);
 
@@ -2482,8 +2483,6 @@ public static class Protocol
         return troops.Select(pair => new TroopRecord { Id = pair.Key, Count = pair.Value }).ToList();
     }
 
-    /// <summary>
-    /// Decode <c>MsgGS2CLCarportVehicleBaseNotice
     public static TrainWorkRecord? ParseUpdateTrainNotice(byte[] body)
     {
         var workBytes = GetBytes(Parse(body), LayoutField("MsgGS2CLUpdateTrainNotice", "Work", 1));
@@ -2510,7 +2509,9 @@ public static class Protocol
 
     public static int ParseDealArmyReply(byte[] body) =>
         CheckedInt32(GetVarint(Parse(body), LayoutField("MsgGS2CLDealArmyReply", "ErrorCode", 99)));
-</c> (0x3254): the owned
+
+    /// <summary>
+    /// Decode <c>MsgGS2CLCarportVehicleBaseNotice</c> (0x3254): the owned
     /// special-vehicle list. The server pushes it after login (there is no
     /// query request for it); an empty list means the Custom Hub grant is
     /// empty or closed for this account.
@@ -3291,35 +3292,88 @@ public static class Protocol
             unchecked((long)GetVarint(fields, LayoutField(message, "SkillEndTime", 7))));
     }
 
-    private static ActivityTaskEntry? ParseTaskData(byte[] data)
-    private static List<ulong> CollectVarints(List<PbField> fields, int number)
+    public static IReadOnlyList<ulong> ParseMailIdListNotice(byte[] body)
     {
-        var values = new List<ulong>();
-        foreach (var field in fields)
+        const string message = "MsgGS2CLMailIDListNotice";
+        var idField = LayoutField(message, "Id", 1);
+        var ids = new List<ulong>();
+        foreach (var field in Parse(body).Where(field => field.Number == idField))
         {
-            if (field.Number != number)
-                continue;
+            // The server packs the repeated ids into one length-delimited field;
+            // a plain varint per id is still accepted.
             if (field.IsVarint)
             {
-                values.Add(field.Varint);
+                ids.Add(field.Varint);
                 continue;
             }
 
             if (!field.IsBytes)
                 continue;
-            var pos = 0;
-            while (pos < field.Data.Length)
+            var position = 0;
+            while (position < field.Data.Length)
             {
-                var value = DecVarint(field.Data, pos);
-                pos = value.Pos;
-                values.Add(value.Value);
+                var (value, next) = DecVarint(field.Data, position);
+                ids.Add(value);
+                position = next;
             }
         }
 
-        return values;
+        return ids.Where(id => id != 0).Distinct().ToArray();
     }
 
-    // --------------------- alliance gifts & reward collection ------------------
+    public static ulong ParseMailNewNoticeId(byte[] body)
+    {
+        var mailBytes = GetBytes(Parse(body), LayoutField("MsgGS2CLMailNewNotice", "Mail", 1));
+        if (mailBytes is null)
+            return 0;
+        return GetVarint(Parse(mailBytes), LayoutField("MailInfo", "Id", 1));
+    }
+
+    public static MailListReply ParseMailListReply(byte[] body)
+    {
+        const string message = "MsgGS2CLMailListReply";
+        var fields = Parse(body);
+        var mails = new List<AutoMailEntry>();
+        var mailField = LayoutField(message, "Mail", 1);
+        foreach (var field in fields)
+        {
+            if (field.Number != mailField || !field.IsBytes)
+                continue;
+
+            var mail = Parse(field.Data);
+            var mailId = GetVarint(mail, LayoutField("MailInfo", "Id", 1));
+            if (mailId == 0)
+                continue;
+
+            var readFlag = CheckedUInt32(GetVarint(mail, LayoutField("MailInfo", "ReadFlag", 10)));
+            var hasAttachments = false;
+            var hasUnclaimedAttachments = false;
+            if (GetBytes(mail, LayoutField("MailInfo", "Ress", 8)) is { } mailResBytes)
+            {
+                var mailRes = Parse(mailResBytes);
+                hasUnclaimedAttachments = GetVarint(mailRes, LayoutField("MailRes", "IsGet", 1)) == 0;
+                if (GetBytes(mailRes, LayoutField("MailRes", "Ress", 2)) is { } setBytes)
+                {
+                    var resourceSet = Parse(setBytes);
+                    var resourceField = LayoutField("ResourceSet", "Res", 1);
+                    hasAttachments = resourceSet.Any(entry => entry.Number == resourceField && entry.IsBytes);
+                }
+            }
+
+            mails.Add(new AutoMailEntry(mailId, readFlag, hasAttachments,
+                hasAttachments && hasUnclaimedAttachments));
+        }
+
+        return new MailListReply(
+            CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", 99))), mails);
+    }
+
+    public static MailOperatorResult ParseMailOperatorReply(byte[] body)
+    {
+        const string message = "MsgGS2CLMailOperatorReply";
+        return new MailOperatorResult(
+            CheckedInt32(GetVarint(Parse(body), LayoutField(message, "ErrorCode", 99))));
+    }
 
     public static ShelterStepReply ParseNoviceRecordReply(byte[] body) =>
         ParseShelterStepReply(body, "MsgGS2CLNoviceRecordReply", "GuideId", 1, 99);
@@ -3497,89 +3551,51 @@ public static class Protocol
             ? ParseTaskData(data)
             : null;
 
-    public static IReadOnlyList<ulong> ParseMailIdListNotice(byte[] body)
+    private static List<ulong> CollectVarints(List<PbField> fields, int number)
     {
-        const string message = "MsgGS2CLMailIDListNotice";
-        var idField = LayoutField(message, "Id", 1);
-        var ids = new List<ulong>();
-        foreach (var field in Parse(body).Where(field => field.Number == idField))
+        var values = new List<ulong>();
+        foreach (var field in fields)
         {
-            // The server packs the repeated ids into one length-delimited field;
-            // a plain varint per id is still accepted.
+            if (field.Number != number)
+                continue;
             if (field.IsVarint)
             {
-                ids.Add(field.Varint);
+                values.Add(field.Varint);
                 continue;
             }
 
             if (!field.IsBytes)
                 continue;
-            var position = 0;
-            while (position < field.Data.Length)
+            var pos = 0;
+            while (pos < field.Data.Length)
             {
-                var (value, next) = DecVarint(field.Data, position);
-                ids.Add(value);
-                position = next;
+                var value = DecVarint(field.Data, pos);
+                pos = value.Pos;
+                values.Add(value.Value);
             }
         }
 
-        return ids.Where(id => id != 0).Distinct().ToArray();
+        return values;
     }
 
-    public static ulong ParseMailNewNoticeId(byte[] body)
+    /// <summary>Decode the help result; recent game builds use ErrorCode field 99.</summary>
+    public static GuildAssistHelpReply ParseGuildAssistHelpOtherReply(byte[] body)
     {
-        var mailBytes = GetBytes(Parse(body), LayoutField("MsgGS2CLMailNewNotice", "Mail", 1));
-        if (mailBytes is null)
-            return 0;
-        return GetVarint(Parse(mailBytes), LayoutField("MailInfo", "Id", 1));
-    }
-
-    public static MailListReply ParseMailListReply(byte[] body)
-    {
-        const string message = "MsgGS2CLMailListReply";
         var fields = Parse(body);
-        var mails = new List<AutoMailEntry>();
-        var mailField = LayoutField(message, "Mail", 1);
-        foreach (var field in fields)
+        var errorCode = Get(fields, LayoutField("MsgGS2CLGuildAssistHelpOtherReply", "ErrorCode", 99));
+        if (errorCode is null)
+            errorCode = Get(fields, 3); // legacy builds carried the code at field 3
+        return new GuildAssistHelpReply
         {
-            if (field.Number != mailField || !field.IsBytes)
-                continue;
-
-            var mail = Parse(field.Data);
-            var mailId = GetVarint(mail, LayoutField("MailInfo", "Id", 1));
-            if (mailId == 0)
-                continue;
-
-            var readFlag = CheckedUInt32(GetVarint(mail, LayoutField("MailInfo", "ReadFlag", 10)));
-            var hasAttachments = false;
-            var hasUnclaimedAttachments = false;
-            if (GetBytes(mail, LayoutField("MailInfo", "Ress", 8)) is { } mailResBytes)
-            {
-                var mailRes = Parse(mailResBytes);
-                hasUnclaimedAttachments = GetVarint(mailRes, LayoutField("MailRes", "IsGet", 1)) == 0;
-                if (GetBytes(mailRes, LayoutField("MailRes", "Ress", 2)) is { } setBytes)
-                {
-                    var resourceSet = Parse(setBytes);
-                    var resourceField = LayoutField("ResourceSet", "Res", 1);
-                    hasAttachments = resourceSet.Any(entry => entry.Number == resourceField && entry.IsBytes);
-                }
-            }
-
-            mails.Add(new AutoMailEntry(mailId, readFlag, hasAttachments,
-                hasAttachments && hasUnclaimedAttachments));
-        }
-
-        return new MailListReply(
-            CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", 99))), mails);
+            AssistCount = GetVarint(fields, LayoutField("MsgGS2CLGuildAssistHelpOtherReply", "AssistCount", 1)),
+            Contribution = GetVarint(fields, LayoutField("MsgGS2CLGuildAssistHelpOtherReply", "Contribution", 2)),
+            ErrorCode = errorCode is { IsVarint: true } ? errorCode.Varint : 0
+        };
     }
 
-    public static MailOperatorResult ParseMailOperatorReply(byte[] body)
-    {
-        const string message = "MsgGS2CLMailOperatorReply";
-        return new MailOperatorResult(
-            CheckedInt32(GetVarint(Parse(body), LayoutField(message, "ErrorCode", 99))));
-    }
+    // --------------------- alliance gifts & reward collection ------------------
 
+    private static ActivityTaskEntry? ParseTaskData(byte[] data)
     {
         try
         {
@@ -4196,7 +4212,6 @@ public static class Protocol
         return Pack(CityCreateBuildingRequest, body);
     }
 
-    /// <summary>Start researching one technology level
     public static byte[] BuildTrainRequest(uint armyId, ulong count, uint barrackId)
     {
         if (armyId == 0)
@@ -4224,7 +4239,8 @@ public static class Protocol
         return Pack(DealArmyRequest,
             FVarint(LayoutField("MsgCL2GSDealArmyRequest", "BarrackId", 1), barrackId));
     }
- in the Research Lab (TechId = 1).</summary>
+
+    /// <summary>Start researching one technology level in the Research Lab (TechId = 1).</summary>
     public static byte[] BuildResearchRequest(uint techId)
     {
         if (techId == 0)
