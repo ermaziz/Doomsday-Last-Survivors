@@ -491,6 +491,11 @@
                                                     ToolTip.Tip="{Binding RefineryTip}">
                                                 <TextBlock Text="{loc:Loc Key=RefineryButton}" />
                                             </Border>
+                                            <Border Classes="refineryChip"
+                                                    Classes.running="{Binding AutoTrainEnabled}"
+                                                    ToolTip.Tip="{Binding AutoTrainTip}">
+                                                <TextBlock Text="{Binding AutoTrainChipText}" />
+                                            </Border>
                                             <Border Classes="farmChip"
                                                     Classes.ready="{Binding FarmReady}"
                                                     Classes.missing="{Binding FarmNotReady}"
