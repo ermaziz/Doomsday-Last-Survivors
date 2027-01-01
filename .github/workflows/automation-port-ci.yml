@@ -17,6 +17,20 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+      - name: Verify imported shelter catalogs
+        shell: pwsh
+        run: |
+          $required = @(
+            "src/FesticalDoomsday.Client.Core/Assets/broken_buildings.json",
+            "src/FesticalDoomsday.Client.Core/Assets/chessboard.json",
+            "src/FesticalDoomsday.Client.Core/Assets/shelter_areas.json",
+            "src/FesticalDoomsday.Client.Core/Backend/BrokenBuildingCatalog.cs",
+            "src/FesticalDoomsday.Client.Core/Backend/ChessboardCatalog.cs",
+            "src/FesticalDoomsday.Client.Core/Backend/ShelterAreaCatalog.cs"
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path $path)) { throw "Missing imported file: $path" }
+          }
       - name: Restore
         run: dotnet restore FesticalDoomsdayClient.sln
       - name: Test
