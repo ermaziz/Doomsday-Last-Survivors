@@ -828,5 +828,9 @@
   "AutoTrainCountHint": "每批数量填 0 时，按当前资源自动计算。每类兵营的设置会独立保存。",
   "AutoTrainSave": "保存设置",
   "TextAutoTrainSettingsSaved": "已保存 {0} 个账号的自动训练设置。",
-  "AutoTrainPerBarrackConfig": "按各兵营独立设置"
+  "AutoTrainPerBarrackConfig": "按各兵营独立设置",
+  "AutoTrainChip": "自动训练",
+  "AutoTrainRunning": "训练中",
+  "AutoTrainTip": "自动训练尚未启动。可在账号操作菜单中配置并启动。",
+  "AutoTrainDisconnected": "账号已断开连接。"
 }
