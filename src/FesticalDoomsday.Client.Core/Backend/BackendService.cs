@@ -1827,6 +1827,7 @@ public sealed class BackendService : IDisposable
             ShelterStepKind Kind, uint Id, double SentAt, uint CellId = 0,
             IReadOnlyDictionary<uint, uint>? Formation = null, bool LastAttempt = true, string? Label = null);
         private readonly object _shelterLock = new();
+        private bool _taskChapterAwardPaused;
         private readonly HashSet<uint> _recordedGuideIds = new();
         private bool _recordedGuidesKnown;
         private uint _chessCellId;
@@ -2212,6 +2213,7 @@ public sealed class BackendService : IDisposable
             public int GiftsClaimed { get; set; }
             public int ActivitiesClaimed { get; set; }
             public int MallClaimed { get; set; }
+            public int MailClaimed { get; set; }
             public int AllianceFortClaims { get; set; }
             public List<ResourceGrant> AllianceFortResources { get; } = [];
             public int Errors { get; set; }
@@ -2840,6 +2842,21 @@ public sealed class BackendService : IDisposable
         /// CarportVehicleBaseNotice snapshot (the server pushes the whole
         /// list; an empty list means the Custom Hub grants nothing here).
         /// </summary>
+        private void AddCollectedTroops(uint armyId, ulong count)
+        {
+            if (armyId == 0 || count == 0)
+                return;
+
+            ulong updatedCount;
+            lock (_bountyLock)
+            {
+                var current = _troops.FirstOrDefault(troop => troop.Id == armyId)?.Count ?? 0;
+                updatedCount = current > ulong.MaxValue - count ? ulong.MaxValue : current + count;
+            }
+
+            StoreTroops([new TroopRecord { Id = armyId, Count = updatedCount }]);
+        }
+
         private void StoreSpecialVehicles(List<SpecialVehicleRecord> vehicles)
         {
             uint[] ids;
@@ -3919,6 +3936,8 @@ public sealed class BackendService : IDisposable
         }
 
         /// <summary>False once this account's connection is closed or the backend has moved on; loops stop quietly.</summary>
+        private bool IsLinkOpen(GameClient game) => ReferenceEquals(_game, game) && game.IsOpen;
+
         private void CollectMailRewards(GameClient game, GiftCollectOutcome outcome)
         {
             ulong[] announcedIds;
