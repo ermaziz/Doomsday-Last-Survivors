@@ -2547,6 +2547,12 @@ public sealed class BackendService : IDisposable
                 case "refinery_stop":
                     StopRefinery("Refinery stopped by user.", report: true);
                     break;
+                case "training_start":
+                    StartAutoTrain(command.Count ?? 0);
+                    break;
+                case "training_stop":
+                    StopAutoTrain("Automatic troop training stopped by user.", report: true);
+                    break;
                 case "farm_plan":
                     SetAutoFarmPlan(command.FarmPlan);
                     break;
@@ -7837,6 +7843,8 @@ public sealed class BackendService : IDisposable
                 var planningSnapshot = new CityInfoSnapshot
                 {
                     Buildings = snapshot.Buildings,
+                    UnbuiltBuildings = snapshot.UnbuiltBuildings,
+                    NoobId = snapshot.NoobId,
                     Works = works,
                     QueueSlots = snapshot.QueueSlots,
                     CityKnown = true,
@@ -7899,6 +7907,9 @@ public sealed class BackendService : IDisposable
                 }
 
                 var balances = new CityResourceBalances(player.Food, player.Wood, player.Steel, player.Oil);
+                ReopenRuinsOnCastleLevelUp(planningSnapshot);
+                if (TryAdvanceShelterAreas(game, planningSnapshot, balances))
+                    return;
                 var recommendation = CityGrowthPlanner.RecommendNext(planningSnapshot, balances, catalog);
                 if (recommendation is null)
                 {
@@ -18095,9 +18106,99 @@ public sealed class BackendService : IDisposable
 
                     break;
                 case Protocol.MailNewNotice:
-                    // A gathering march that came home mails its collect
-                    // report; every other mail is ignored here.
+                    // Keep B's gather-report handling and also enqueue this mail for reward collection.
                     HandleCollectReportMail(body);
+                    NoteNewMailId(body);
+                    break;
+                case Protocol.MailIdListNotice:
+                    HandleMailIdListNotice(body);
+                    break;
+                case Protocol.MailListReplyOpcode:
+                    HandleMailListReply(body);
+                    break;
+                case Protocol.MailOperatorReply:
+                    HandleMailOperatorReply(body);
+                    break;
+                case Protocol.TaskInfoReply:
+                    HandleCityTaskInfo(body);
+                    HandleShelterTaskInfoReply();
+                    break;
+                case Protocol.TaskCityTaskUpdateNotice:
+                    HandleCityTaskUpdate(body);
+                    break;
+                case Protocol.PlayerAllNoviceRecordNotice:
+                    HandleNoviceRecordNotice(body);
+                    break;
+                case Protocol.NoviceRecordAck:
+                    HandleShelterStepReply(ShelterStepKind.FogRecord, body);
+                    break;
+                case Protocol.TaskCityCostReply:
+                    HandleShelterStepReply(ShelterStepKind.TaskCost, body);
+                    break;
+                case Protocol.TaskCityTaskAwardReply:
+                    HandleShelterStepReply(ShelterStepKind.TaskClaim, body);
+                    break;
+                case Protocol.ChessBoardCurCellNotice:
+                    HandleChessBoardCurCellNotice(body);
+                    break;
+                case Protocol.ChessBoardZoneInfoNotice:
+                    HandleChessBoardZoneInfoNotice(body);
+                    break;
+                case Protocol.ChessBoardClearZoneReply:
+                    HandleShelterStepReply(ShelterStepKind.ZoneClear, body);
+                    break;
+                case Protocol.ChessBoardFinishFuncReply:
+                    HandleShelterStepReply(ShelterStepKind.ChessFunction, body);
+                    break;
+                case Protocol.NewbieKsBattleStageInfoReply:
+                    HandleKsBattleStageInfoReply(body);
+                    break;
+                case Protocol.NewbieKsBattleFightStageReply:
+                    HandleShelterStepReply(ShelterStepKind.KsFight, body);
+                    break;
+                case Protocol.CityActivateBuildingReply:
+                    HandleShelterStepReply(ShelterStepKind.Activate, body);
+                    break;
+                case Protocol.RebuildingReply:
+                    HandleShelterStepReply(ShelterStepKind.Rebuild, body);
+                    break;
+                case Protocol.AllRebuildingReply:
+                    HandleAllRebuildingReply(body);
+                    break;
+                case Protocol.RebuildingInfoNotice:
+                    HandleRebuildingInfoNotice(body);
+                    break;
+                case Protocol.ChessBoardBoxInfoNotice:
+                    HandleChessBoardBoxInfoNotice(body);
+                    break;
+                case Protocol.ChessBoardClaimBoxRewardReply:
+                    HandleChessBoardBoxClaimReply(body);
+                    break;
+                case Protocol.TaskMainTaskUpdateNotice:
+                case Protocol.TaskOpenChapterNotice:
+                case Protocol.TaskBranchTaskUpdateNotice:
+                case Protocol.TaskDailyTaskUpdateNotice:
+                    HandleShelterTaskInfoReply();
+                    break;
+                case Protocol.TaskBatchMainTaskAwardReply:
+                    HandleShelterTaskAwardReply(body, "MsgGS2CLTaskBatchMainTaskAwardReply");
+                    break;
+                case Protocol.TaskChapterAwardReply:
+                    HandleShelterTaskAwardReply(body, "MsgGS2CLTaskChapterAwardReply");
+                    break;
+                case Protocol.MistOpenNotice:
+                case Protocol.MistCleanNotice:
+                    HandleShelterTaskInfoReply();
+                    break;
+                case Protocol.UpdateTrainNotice:
+                    if (Protocol.ParseUpdateTrainNotice(body) is { } trainWork)
+                        HandleAutoTrainNotice(trainWork);
+                    break;
+                case Protocol.TrainReply:
+                    HandleAutoTrainReply(body, collect: false);
+                    break;
+                case Protocol.DealArmyReply:
+                    HandleAutoTrainReply(body, collect: true);
                     break;
                 case Protocol.SyncEntitiesNotice:
                     HandleSyncEntities(body);
@@ -18777,6 +18878,7 @@ public sealed class BackendService : IDisposable
             {
                 var nextPing = Monotonic.Now + 15.0;
                 var nextGuildCheck = Monotonic.Now + 30.0;
+                var nextAutoMailCheck = Monotonic.Now + 900.0;
                 var lastFrame = Monotonic.Now;
                 var unansweredPings = 0;
                 string? disconnected = null;
@@ -18792,6 +18894,12 @@ public sealed class BackendService : IDisposable
                     catch (TimeoutException)
                     {
                         PollHelpRetry();
+                        ExpireAutoMailRequests();
+                        if (Monotonic.Now >= nextAutoMailCheck)
+                        {
+                            RequestAutoMailList(game, force: true);
+                            nextAutoMailCheck = Monotonic.Now + 900.0;
+                        }
                         // Keep the Alliance state fresh: a join made while this
                         // session is open must resume Auto Help without a reconnect.
                         if (Monotonic.Now >= nextGuildCheck)
@@ -19388,6 +19496,7 @@ public sealed class BackendService : IDisposable
                     EnsureBountyWorker();
                 _onConnected?.Invoke();
                 RequestCityInfo();
+                StartShelterAutomation(game);
                 EmitCityQueueState();
                 _emit("connection", Id, new JsonObject
                 {
@@ -19454,6 +19563,8 @@ public sealed class BackendService : IDisposable
             StopCityGrowth("City growth stopped because the account disconnected.", report: false);
             StopGrowUp("GrowUP stopped because the account disconnected.", report: false);
             StopRefinery("Refinery automation stopped because the account disconnected.", report: false);
+            StopAutoTrain("Automatic troop training stopped because the account disconnected.", report: false);
+            ResetShelterState();
             lock (_refineryLock)
             {
                 _refineryInfo = null;
