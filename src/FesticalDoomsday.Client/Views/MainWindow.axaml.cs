@@ -3474,6 +3474,9 @@ public partial class MainWindow : Window
                 {
                     var trainingStatus = GetString(message, "status") ?? string.Empty;
                     var trainingMessage = GetString(message, "message") ?? string.Empty;
+                    var trainingEnabled = message.TryGetProperty("enabled", out var trainingEnabledValue) &&
+                                          trainingEnabledValue.ValueKind == JsonValueKind.True;
+                    account.SetAutoTrainState(trainingEnabled, trainingStatus, trainingMessage);
                     if (trainingMessage.Length > 0)
                     {
                         var trainingLogLevel = trainingStatus is "rejected" or "waiting_resources" or "waiting_barracks" or "no_troop_config"
