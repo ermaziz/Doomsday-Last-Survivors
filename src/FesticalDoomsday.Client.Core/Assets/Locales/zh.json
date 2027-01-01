@@ -800,5 +800,15 @@
     "WebView2ManualInstall": "请手动安装 Microsoft Edge WebView2 运行时，然后重新启动应用程序。",
     "WebView2InstallerDetectedFailure": "安装程序退出代码为 {0}，但未检测到运行时。",
     "BetaBadge": "测试版"
-  }
+  },
+    "MenuStartAutoTraining": "启动自动训练士兵…",
+    "MenuStopAutoTraining": "停止自动训练士兵",
+    "AutoTrainBatchTitle": "自动训练士兵",
+    "AutoTrainBatchLabel": "每个兵营的训练数量（0 = 自动计算）",
+    "AutoTrainBatchPlaceholder": "0",
+    "AutoTrainBatchInvalid": "请输入 0 到 100,000 之间的整数。",
+    "AutoTrainBatchAutomatic": "按资源自动计算数量",
+    "TextAutoTrainNoConnectedAccounts": "请先连接至少一个已选账号，再启动自动训练。",
+    "TextAutoTrainStartedForSelected": "已向 {1} 个已选账号发送自动训练请求；每个兵营训练数量：{0}。",
+    "TextAutoTrainStoppedForSelected": "已向 {0} 个已选账号发送停止自动训练请求。"
 }
