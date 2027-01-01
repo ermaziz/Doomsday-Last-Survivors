@@ -270,6 +270,16 @@ public class LocalizationTests
     }
 
     [Fact]
+    public void SimplifiedChinese_TranslatesEveryEnglishTextKey()
+    {
+        var assets = AssetsDirectory();
+        var english = ReadTexts(Path.Combine(assets, "Locales", "en.json"));
+        var chinese = ReadTexts(Path.Combine(assets, "Locales", "zh.json"));
+        var missing = english.Keys.Except(chinese.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        Assert.Empty(missing);
+    }
+
+    [Fact]
     public void EveryLanguage_ShowsUpInThePickerWithItsOwnFlag()
     {
         var languages = new Localizer().Languages;
