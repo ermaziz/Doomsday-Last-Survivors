@@ -14,7 +14,7 @@ public sealed class AutoTrainPlanStoreTests
         var store = new AutoTrainPlanStore(Path.Combine(directory, "autotrain.json"));
         try
         {
-            var original = new AutoTrainSettings();
+            var original = new AutoTrainSettings { Enabled = true };
             original.Barracks[0].Enabled = false;
             original.Barracks[0].TroopId = 101;
             original.Barracks[0].BatchCount = 1200;
@@ -24,6 +24,7 @@ public sealed class AutoTrainPlanStoreTests
 
             var restored = new AutoTrainSettings();
             Assert.True(store.LoadInto(@"C:\accounts\one.json", restored));
+            Assert.True(restored.Enabled);
             Assert.False(restored.Barracks[0].Enabled);
             Assert.Equal(101u, restored.Barracks[0].TroopId);
             Assert.Equal(1200u, restored.Barracks[0].BatchCount);
