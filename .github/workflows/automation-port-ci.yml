@@ -1,0 +1,56 @@
+name: automation-port-ci
+
+on:
+  push:
+    branches:
+      - feature/a-automation-port-v4.6.2
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore
+        run: dotnet restore FesticalDoomsdayClient.sln
+      - name: Test
+        run: dotnet test tests/FesticalDoomsday.Client.Tests/FesticalDoomsday.Client.Tests.csproj --configuration Release --no-restore
+      - name: Publish Windows x64
+        run: >
+          dotnet publish src/FesticalDoomsday.Client/FesticalDoomsday.Client.csproj
+          --configuration Release
+          --runtime win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=none
+          -p:PublishTrimmed=false
+          --output artifacts/windows-x64
+      - name: Bundle Il2CppDumper
+        shell: pwsh
+        run: |
+          $src = "src/FesticalDoomsday.Client.Core/App Data/Il2CppDumper"
+          $dst = "artifacts/windows-x64/App Data/Il2CppDumper"
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          Copy-Item -Recurse -Force (Join-Path $src "*") $dst
+          if (-not (Test-Path (Join-Path $dst "Il2CppDumper.exe"))) {
+            throw "Il2CppDumper.exe is missing."
+          }
+          if (-not (Test-Path (Join-Path $dst "Il2CppDumper.dll"))) {
+            throw "Il2CppDumper.dll is missing."
+          }
+      - name: Package
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "artifacts/windows-x64/*" -DestinationPath "artifacts/FesticalDoomsdayClient-windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FesticalDoomsdayClient-windows-x64
+          path: artifacts/FesticalDoomsdayClient-windows-x64.zip
+          if-no-files-found: error
