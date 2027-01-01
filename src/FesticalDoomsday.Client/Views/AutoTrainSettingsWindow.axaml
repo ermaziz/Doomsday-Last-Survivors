@@ -63,12 +63,12 @@
                         <TextBox x:Name="Count4" Grid.Row="4" Grid.Column="3" Text="0" />
                     </Grid>
                     <TextBlock Text="{loc:Loc Key=AutoTrainCountHint}" Classes="caption" TextWrapping="Wrap" />
-                    <TextBlock x:Name="ValidationText" Classes="caption" Foreground="{StaticResource DangerBrush}" IsVisible="False" Text="{loc:Loc Key=AutoTrainBatchInvalid}" />
+                    <TextBlock x:Name="ValidationText" Classes="caption" Foreground="{StaticResource MutedStrongBrush}" IsVisible="False" Text="{loc:Loc Key=AutoTrainBatchInvalid}" />
                 </StackPanel>
             </Border>
             <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
-                <Button Classes="secondary" Content="{loc:Loc Key=DialogCancel}" Click="Cancel_Click" />
-                <Button Classes="primary" Content="{loc:Loc Key=AutoTrainSave}" Click="Save_Click" />
+                <Button Content="{loc:Loc Key=DialogCancel}" Click="Cancel_Click" />
+                <Button Content="{loc:Loc Key=AutoTrainSave}" Click="Save_Click" />
             </StackPanel>
         </Grid>
     </Border>
