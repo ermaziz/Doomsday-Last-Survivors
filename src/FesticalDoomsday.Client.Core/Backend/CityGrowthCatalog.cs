@@ -149,6 +149,12 @@ public sealed record CityResourceBalances(ulong Food, ulong Wood, ulong Steel, u
         5 => Steel,
         _ => 0
     };
+    
+    public bool TryGet(uint type, uint id, out ulong amount)
+    {
+        amount = Get(type, id);
+        return type == BaseResourceType && id is >= 2 and <= 5;
+    }
 }
 
 public sealed record CityResourceDeficit(uint ResourceType, uint ResourceId, ulong Required, ulong Available);

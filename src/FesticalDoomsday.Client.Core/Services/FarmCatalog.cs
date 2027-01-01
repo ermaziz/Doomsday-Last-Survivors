@@ -25,7 +25,10 @@ public sealed class FarmTroopDefinition
     public uint Speed { get; init; }
 
     public uint Power { get; init; }
+    public List<FarmTrainingResourceCost> TrainingCosts { get; init; } = [];
 }
+
+public sealed record FarmTrainingResourceCost(uint Type, uint Id, ulong Amount);
 
 /// <summary>One hero of the game, as its own hero table reports it.</summary>
 public sealed class FarmHeroDefinition
@@ -189,6 +192,63 @@ public static class FarmCatalog
     public static FarmTroopDefinition? Troop(uint id) => TroopById.GetValueOrDefault(id);
 
     public static FarmHeroDefinition? Hero(uint id) => HeroById.GetValueOrDefault(id);
+
+    /// <returns>
+    /// Null when the troop's cost is unknown or uses an unsupported resource type;
+    /// otherwise the affordable count, which is 0 when resources are insufficient.
+    /// </returns>
+    public static uint? MaximumAffordableTrainCount(uint troopId, CityResourceBalances resources) =>
+        MaximumAffordableTrainCount(Troop(troopId)?.TrainingCosts, resources);
+
+    public static uint? MaximumAffordableTrainCount(
+        IReadOnlyList<FarmTrainingResourceCost>? costs,
+        CityResourceBalances resources)
+    {
+        if (costs is not { Count: > 0 })
+            return null;
+
+        ulong maximum = uint.MaxValue;
+        foreach (var cost in costs)
+        {
+            if (cost.Amount == 0 || !resources.TryGet(cost.Type, cost.Id, out var available))
+                return null;
+            maximum = Math.Min(maximum, available / cost.Amount);
+        }
+
+        return (uint)maximum;
+    }
+
+    public static uint EstimatedTrainBatchCount(uint headquartersLevel, CityResourceBalances? resources)
+    {
+        var level = Math.Max(1u, headquartersLevel);
+        var capacity = Math.Min(500u, 200u + Math.Min(level - 1, 15u) * 20u);
+        if (resources is null)
+            return capacity;
+
+        // Troop costs are unknown here, so size the batch from the aggregate stock.
+        // Any non-empty stock allows at least one unit; the server rejects overspending.
+        var balance = resources.Food;
+        balance = SaturatingAdd(balance, resources.Wood);
+        balance = SaturatingAdd(balance, resources.Steel);
+        balance = SaturatingAdd(balance, resources.Oil);
+        if (balance == 0)
+            return 0;
+
+        return (uint)Math.Clamp(balance / 1_000, 1ul, capacity);
+    }
+
+    public static uint ReduceTrainBatchAfterCapacityRejection(uint currentBatch) =>
+        currentBatch switch
+        {
+            > 240 => 120,
+            >= 30 => currentBatch / 2,
+            > 5 => 5,
+            > 1 => 1,
+            _ => 0
+        };
+
+    private static ulong SaturatingAdd(ulong left, ulong right) =>
+        ulong.MaxValue - left < right ? ulong.MaxValue : left + right;
 
     public static bool IsVehicle(uint troopId) => Troop(troopId)?.Type == VehicleType;
 
