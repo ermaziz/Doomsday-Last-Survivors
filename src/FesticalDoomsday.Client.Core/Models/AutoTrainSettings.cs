@@ -20,7 +20,7 @@ public sealed class AutoTrainSettings
 {
     public const int BarrackTypeCount = 4;
 
-    public List<AutoTrainBarrackSettings> Barracks { get; } =
+    public List<AutoTrainBarrackSettings> Barracks { get; set; } =
     [
         new AutoTrainBarrackSettings(),
         new AutoTrainBarrackSettings(),
