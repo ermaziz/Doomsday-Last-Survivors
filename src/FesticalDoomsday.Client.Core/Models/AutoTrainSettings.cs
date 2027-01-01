@@ -20,6 +20,9 @@ public sealed class AutoTrainSettings
 {
     public const int BarrackTypeCount = 4;
 
+    /// <summary>Resume training automatically when this account reconnects.</summary>
+    public bool Enabled { get; set; }
+
     public List<AutoTrainBarrackSettings> Barracks { get; set; } =
     [
         new AutoTrainBarrackSettings(),
@@ -30,7 +33,7 @@ public sealed class AutoTrainSettings
 
     public AutoTrainSettings Clone()
     {
-        var copy = new AutoTrainSettings();
+        var copy = new AutoTrainSettings { Enabled = Enabled };
         for (var i = 0; i < BarrackTypeCount; i++)
         {
             copy.Barracks[i].Enabled = Barracks[i].Enabled;
