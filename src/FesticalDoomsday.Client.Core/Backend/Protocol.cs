@@ -170,6 +170,25 @@ public sealed record SurvivorHireBannerNoticeResult(
 /// <summary>One activity task slot as pushed by the server (TaskStatus 2 = claimable).</summary>
 public sealed record ActivityTaskEntry(uint TaskId, uint Status, ulong Value);
 
+public sealed record ShelterStepReply(uint Id, int ErrorCode);
+
+public sealed record ChessBoardCell(uint CellId, IReadOnlyList<uint> CompletedFunctionIds);
+
+/// <summary>A gift box lying on the shelter chessboard.</summary>
+public sealed record ChessBoardBox(uint BoxId, uint BoxType, uint ZoneId, uint RewardId);
+
+/// <summary>Reply of a box claim: the box, what it paid out and the server error code.</summary>
+public sealed record ChessBoardBoxClaimResult(uint BoxId, IReadOnlyList<ResourceGrant> Resources, int ErrorCode);
+
+/// <summary>The rebuilt ruins: ids of the city buildings that are no longer broken.</summary>
+public sealed record CityRebuildingList(IReadOnlyList<ulong> BuildingIds, int ErrorCode);
+
+/// <summary>Cleared KS battle stages and the last formation (position to hero id).</summary>
+public sealed record KsBattleStageInfo(
+    int ErrorCode, IReadOnlyList<uint> ClearedStages, IReadOnlyDictionary<uint, uint> LastFormation);
+
+/// <summary>Reply of the batch activity-task claim: how many tasks it paid out, plus the server error code.</summary>
+
 /// <summary>Reply of the batch activity-task claim: how many tasks it paid out, plus the server error code.</summary>
 public sealed record ActivityAllTaskRewardResult(uint ActivityId, uint SubId, int ClaimedCount, int ErrorCode);
 
@@ -1135,6 +1154,31 @@ public static class Protocol
     public const ushort EnterGameReply = 0x27A2;
     public const ushort NoviceRecord = 0x2C96;
     public const ushort NoviceRecordAck = 0x2C97;
+    public const ushort PlayerAllNoviceRecordNotice = 0x2C98;
+    public const ushort NoviceRecordStep = 0x2C99;
+    public const ushort NoviceRecordStepAck = 0x2C9A;
+    public const ushort TaskCityTaskUpdateNotice = 0x2C59;
+    public const ushort TaskCityTaskAwardRequest = 0x2C5A;
+    public const ushort TaskCityTaskAwardReply = 0x2C5B;
+    public const ushort TaskCityCostRequest = 0x30C3;
+    public const ushort TaskCityCostReply = 0x30C4;
+    public const ushort TaskClientActionCompleteRequest = 0x2C54;
+    public const ushort ChessBoardCurCellNotice = 0x339D;
+    public const ushort ChessBoardFinishFuncRequest = 0x339E;
+    public const ushort ChessBoardFinishFuncReply = 0x339F;
+    public const ushort ChessBoardZoneInfoNotice = 0x33A0;
+    public const ushort ChessBoardClearZoneRequest = 0x33A1;
+    public const ushort ChessBoardClearZoneReply = 0x33A2;
+    public const ushort ChessBoardBoxInfoNotice = 0x3BBE;
+    public const ushort ChessBoardClaimBoxRewardRequest = 0x3BBF;
+    public const ushort ChessBoardClaimBoxRewardReply = 0x3BC0;
+    public const ushort CityActivateBuildingRequest = 0x2739;
+    public const ushort CityActivateBuildingReply = 0x273A;
+    public const ushort RebuildingRequest = 0x3B1F;
+    public const ushort RebuildingReply = 0x3B20;
+    public const ushort AllRebuildingRequest = 0x3B21;
+    public const ushort AllRebuildingReply = 0x3B22;
+    public const ushort RebuildingInfoNotice = 0x3B23;
     public const ushort NoviceRecordStep = 0x2C99;
     public const ushort NoviceRecordStepAck = 0x2C9A;
     public const ushort TaskCityTaskUpdateNotice = 0x2C59;
@@ -1776,6 +1820,117 @@ public static class Protocol
     public static byte[] BuildNoviceRecord(ulong guideId = 10112001) =>
         Pack(NoviceRecord,
             FVarint(LayoutField("MsgCL2GSNoviceRecordRequest", "GuideId", 1), guideId));
+
+    public static byte[] BuildTaskCityCostRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskCityCostRequest,
+            FVarint(LayoutField("MsgCL2GSTaskCityCostRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildTaskCityTaskAwardRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskCityTaskAwardRequest,
+            FVarint(LayoutField("MsgCL2GSTaskCityTaskAwardRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildChessBoardClearZoneRequest(uint zoneId)
+    {
+        if (zoneId == 0)
+            throw new ArgumentOutOfRangeException(nameof(zoneId));
+        return Pack(ChessBoardClearZoneRequest,
+            FVarint(LayoutField("MsgCL2GSNewbieChessBoardClearZoneRequest", "ZoneId", 1), zoneId));
+    }
+
+    public static byte[] BuildChessBoardClaimBoxRewardRequest(uint boxId)
+    {
+        if (boxId == 0)
+            throw new ArgumentOutOfRangeException(nameof(boxId));
+        return Pack(ChessBoardClaimBoxRewardRequest,
+            FVarint(LayoutField("MsgCL2GSNewbieChessBoardClaimBoxRewardRequest", "BoxId", 1), boxId));
+    }
+
+    /// <summary>Repair a ruined shelter building (the wrench icon).</summary>
+    public static byte[] BuildRebuildingRequest(ulong buildingId)
+    {
+        if (buildingId == 0)
+            throw new ArgumentOutOfRangeException(nameof(buildingId));
+        return Pack(RebuildingRequest,
+            FVarint(LayoutField("MsgCL2GSRebuildingRequest", "BuildingId", 1), buildingId));
+    }
+
+    public static byte[] BuildAllRebuildingRequest() => Pack(AllRebuildingRequest);
+
+    /// <summary>Activate a building whose status is waiting for activation.</summary>
+    public static byte[] BuildCityActivateBuildingRequest(ulong buildingId)
+    {
+        if (buildingId == 0)
+            throw new ArgumentOutOfRangeException(nameof(buildingId));
+        return Pack(CityActivateBuildingRequest,
+            FVarint(LayoutField("MsgCL2GSCityActivateBuildingRequest", "BuildingId", 1), buildingId));
+    }
+
+    public static byte[] BuildChessBoardFinishFuncRequest(uint cellId, uint functionId)
+    {
+        if (cellId == 0)
+            throw new ArgumentOutOfRangeException(nameof(cellId));
+        if (functionId == 0)
+            throw new ArgumentOutOfRangeException(nameof(functionId));
+        const string message = "MsgCL2GSNewbieChessBoardFinishFuncRequest";
+        return Pack(ChessBoardFinishFuncRequest, Concat(
+            FVarint(LayoutField(message, "CellId", 1), cellId),
+            FVarint(LayoutField(message, "FuncId", 2), functionId)));
+    }
+
+    public static byte[] BuildNewbieKsBattleStageInfoRequest() => Pack(NewbieKsBattleStageInfoRequest);
+
+    /// <summary>
+    /// Report a won KS battle stage. The battle itself runs on the client, so
+    /// this is only sent after a victory; the formation maps position to hero id.
+    /// </summary>
+    public static byte[] BuildNewbieKsBattleFightStageRequest(uint stageId, IReadOnlyDictionary<uint, uint> formation)
+    {
+        if (stageId == 0)
+            throw new ArgumentOutOfRangeException(nameof(stageId));
+        if (formation is null || formation.Count == 0)
+            throw new ArgumentException("At least one hero is required.", nameof(formation));
+        const string message = "MsgCL2GSNewbieKsBattleFightStageRequest";
+        var armyArray = LayoutField("NewbieKsBattleChallengeFormation", "ArmyArray", 1);
+        var entries = formation
+            .OrderBy(pair => pair.Key)
+            .Select(pair => FMsg(armyArray, FVarint(1, pair.Key), FVarint(2, pair.Value)))
+            .ToArray();
+        return Pack(NewbieKsBattleFightStageRequest, Concat(
+            FVarint(LayoutField(message, "StageId", 1), stageId),
+            FMsg(LayoutField(message, "ChallengeFormation", 2), entries)));
+    }
+
+    /// <summary>Report a city task done by a client-side action (ruin clearing) as successful.</summary>
+    public static byte[] BuildTaskClientActionCompleteRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        const string message = "MsgCL2GSTaskClientActionCompleteRequest";
+        return Pack(TaskClientActionCompleteRequest, Concat(
+            FVarint(LayoutField(message, "TaskType", 1),
+                LayoutEnumUInt("Protomsg.TaskType", "KTaskTypeCity", 8)),
+            FVarint(LayoutField(message, "TaskId", 2), taskId),
+            FVarint(LayoutField(message, "Result", 3),
+                LayoutEnumUInt("Protomsg.ClientActionResultType", "KClientActionResultSuccess", 1))));
+    }
+
+
+    public static byte[] BuildNoviceRecordStep(uint stepId)
+    {
+        if (stepId == 0)
+            throw new ArgumentOutOfRangeException(nameof(stepId));
+        return Pack(NoviceRecordStep,
+            FVarint(LayoutField("MsgCL2GSNoviceRecordStepRequest", "StepId", 1), stepId));
+    }
+
 
     public static byte[] BuildGuildAssistListRequest() => Pack(GuildAssistListRequest);
 
@@ -3033,6 +3188,183 @@ public static class Protocol
             CheckedUInt32(GetVarint(fields, LayoutField(message, "CurActiveSkill", 6))),
             unchecked((long)GetVarint(fields, LayoutField(message, "SkillEndTime", 7))));
     }
+
+    public static ShelterStepReply ParseNoviceRecordReply(byte[] body) =>
+        ParseShelterStepReply(body, "MsgGS2CLNoviceRecordReply", "GuideId", 1, 99);
+
+    public static ShelterStepReply ParseNoviceRecordStepReply(byte[] body) =>
+        ParseShelterStepReply(body, "MsgGS2CLNoviceRecordStepReply", "StepId", 1, 99);
+
+    public static ShelterStepReply ParseTaskCityCostReply(byte[] body) =>
+        ParseShelterStepReply(body, "MsgGS2CLTaskCityCostReply", "TaskId", 2, 1);
+
+    public static ShelterStepReply ParseTaskCityTaskAwardReply(byte[] body) =>
+        ParseShelterStepReply(body, "MsgGS2CLTaskCityTaskAwardReply", "TaskId", 1, 99);
+
+    public static ShelterStepReply ParseChessBoardClearZoneReply(byte[] body) =>
+        ParseShelterStepReply(body, "MsgGS2CLNewbieChessBoardClearZoneReply", "ZoneId", 2, 1);
+
+    public static ShelterStepReply ParseChessBoardFinishFuncReply(byte[] body) =>
+        ParseShelterStepReply(body, "MsgGS2CLNewbieChessBoardFinishFuncReply", "FuncId", 3, 1);
+
+    public static ShelterStepReply ParseNewbieKsBattleFightStageReply(byte[] body) =>
+        ParseShelterStepReply(body, "MsgGS2CLNewbieKsBattleFightStageReply", "StageId", 2, 1);
+
+    public static KsBattleStageInfo ParseNewbieKsBattleStageInfoReply(byte[] body)
+    {
+        const string message = "MsgGS2CLNewbieKsBattleStageInfoReply";
+        var fields = Parse(body);
+        var cleared = new[]
+            {
+                LayoutField(message, "ClearedIndependentStage", 3),
+                LayoutField(message, "ClearedTeachStage", 4),
+                LayoutField(message, "ClearedMainStage", 5),
+                LayoutField(message, "ClearedDailyStage", 6)
+            }
+            .SelectMany(number => CollectVarints(fields, number))
+            .Select(CheckedUInt32)
+            .ToArray();
+
+        var formation = new Dictionary<uint, uint>();
+        if (GetBytes(fields, LayoutField(message, "LastChallengeFormation", 2)) is { } formationBytes)
+        {
+            var armyArray = LayoutField("NewbieKsBattleChallengeFormation", "ArmyArray", 1);
+            foreach (var field in Parse(formationBytes).Where(field => field.IsBytes && field.Number == armyArray))
+            {
+                var entry = Parse(field.Data);
+                formation[CheckedUInt32(GetVarint(entry, 1))] = CheckedUInt32(GetVarint(entry, 2));
+            }
+        }
+
+        return new KsBattleStageInfo(
+            CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", 1))), cleared, formation);
+    }
+
+    public static ChessBoardCell ParseChessBoardCurCellNotice(byte[] body)
+    {
+        const string message = "MsgGS2CLNewbieChessBoardCurCellNotice";
+        var fields = Parse(body);
+        return new ChessBoardCell(
+            CheckedUInt32(GetVarint(fields, LayoutField(message, "CellId", 1))),
+            CollectVarints(fields, LayoutField(message, "CompletedFuncId", 2)).Select(CheckedUInt32).ToArray());
+    }
+
+    /// <summary>Every fog zone the account has already cleared.</summary>
+    public static IReadOnlyList<uint> ParseChessBoardZoneInfoNotice(byte[] body) =>
+        CollectVarints(Parse(body), LayoutField("MsgGS2CLNewbieChessBoardZoneInfoNotice", "ZoneId", 1))
+            .Select(CheckedUInt32)
+            .ToArray();
+
+    public static ShelterStepReply ParseRebuildingReply(byte[] body) =>
+        ParseShelterStepReply(body, "MsgGS2CLRebuildingReply", "BuildingId", 1, 99);
+
+    public static ShelterStepReply ParseCityActivateBuildingReply(byte[] body) =>
+        ParseShelterStepReply(body, "MsgGS2CLCityActivateBuildingReply", "BuildingId", 1, 99);
+
+    public static CityRebuildingList ParseAllRebuildingReply(byte[] body)
+    {
+        const string message = "MsgGS2CLAllRebuildingReply";
+        var fields = Parse(body);
+        var listField = LayoutField(message, "Rebuildings", 1);
+        var idField = LayoutField("RebuildingInfo", "BuildingId", 1);
+        var ids = fields
+            .Where(field => field.IsBytes && field.Number == listField)
+            .Select(field => GetVarint(Parse(field.Data), idField))
+            .Where(id => id != 0)
+            .ToArray();
+        return new CityRebuildingList(ids, CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", 99))));
+    }
+
+    /// <summary>The id of one freshly rebuilt building, or null for an empty notice.</summary>
+    public static ulong? ParseRebuildingInfoNotice(byte[] body)
+    {
+        if (GetBytes(Parse(body), LayoutField("MsgGS2CLRebuildingInfoNotice", "Info", 1)) is not { } info)
+            return null;
+        var id = GetVarint(Parse(info), LayoutField("RebuildingInfo", "BuildingId", 1));
+        return id == 0 ? null : id;
+    }
+
+    /// <summary>Every gift box still lying on the shelter chessboard.</summary>
+    public static IReadOnlyList<ChessBoardBox> ParseChessBoardBoxInfoNotice(byte[] body)
+    {
+        var boxes = new List<ChessBoardBox>();
+        if (GetBytes(Parse(body), LayoutField("MsgGS2CLNewbieChessBoardBoxInfoNotice", "BoxInfo", 1)) is not { } info)
+            return boxes;
+        var mapField = LayoutField("NewbieChessBoardBoxInfo", "ExistedBox", 1);
+        foreach (var field in Parse(info).Where(field => field.IsBytes && field.Number == mapField))
+        {
+            var entry = Parse(field.Data);
+            var boxId = CheckedUInt32(GetVarint(entry, 1));
+            if (boxId == 0)
+                continue;
+            var attr = GetBytes(entry, 2) is { } data ? Parse(data) : Parse(Array.Empty<byte>());
+            boxes.Add(new ChessBoardBox(
+                boxId,
+                CheckedUInt32(GetVarint(attr, LayoutField("NewbieChessBoardBoxAttr", "BoxType", 1))),
+                CheckedUInt32(GetVarint(attr, LayoutField("NewbieChessBoardBoxAttr", "ZoneId", 2))),
+                CheckedUInt32(GetVarint(attr, LayoutField("NewbieChessBoardBoxAttr", "RewardId", 3)))));
+        }
+
+        return boxes;
+    }
+
+    public static ChessBoardBoxClaimResult ParseChessBoardClaimBoxRewardReply(byte[] body)
+    {
+        const string message = "MsgGS2CLNewbieChessBoardClaimBoxRewardReply";
+        var fields = Parse(body);
+        var rewardField = LayoutField(message, "Reward", 3);
+        var resources = fields
+            .Where(field => field.IsBytes && field.Number == rewardField)
+            .Select(field =>
+            {
+                var resource = Parse(field.Data);
+                return new ResourceGrant
+                {
+                    ResType = CheckedUInt32(GetVarint(resource, LayoutField("Resource", "ResType", 1))),
+                    SubType = CheckedUInt32(GetVarint(resource, LayoutField("Resource", "SubType", 2))),
+                    Value = GetVarint(resource, LayoutField("Resource", "Value", 3))
+                };
+            })
+            .ToArray();
+        return new ChessBoardBoxClaimResult(
+            CheckedUInt32(GetVarint(fields, LayoutField(message, "BoxId", 2))),
+            resources,
+            CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", 1))));
+    }
+
+    private static ShelterStepReply ParseShelterStepReply(
+        byte[] body, string message, string idField, int idNumber, int errorNumber)
+    {
+        var fields = Parse(body);
+        return new ShelterStepReply(
+            CheckedUInt32(GetVarint(fields, LayoutField(message, idField, idNumber))),
+            CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", errorNumber))));
+    }
+
+    /// <summary>Every guide step the account has already recorded (pushed at login).</summary>
+    public static IReadOnlyList<uint> ParsePlayerAllNoviceRecordNotice(byte[] body) =>
+        CollectVarints(Parse(body), LayoutField("MsgGS2CLPlayerAllNoviceRecordNotice", "GuideId", 1))
+            .Select(CheckedUInt32)
+            .ToArray();
+
+    /// <summary>The shelter's city tasks carried by MsgGS2CLTaskInfoReply.City.</summary>
+    public static IReadOnlyList<ActivityTaskEntry> ParseTaskInfoCityTasks(byte[] body)
+    {
+        if (GetBytes(Parse(body), LayoutField("MsgGS2CLTaskInfoReply", "City", 4)) is not { } cityBytes)
+            return Array.Empty<ActivityTaskEntry>();
+        var tasksField = LayoutField("CityTaskData", "Tasks", 2);
+        return Parse(cityBytes)
+            .Where(field => field.Number == tasksField && field.IsBytes)
+            .Select(field => ParseTaskData(field.Data))
+            .OfType<ActivityTaskEntry>()
+            .ToArray();
+    }
+
+    public static ActivityTaskEntry? ParseTaskCityTaskUpdateNotice(byte[] body) =>
+        GetBytes(Parse(body), LayoutField("MsgGS2CLTaskCityTaskUpdateNotice", "CityTasks", 1)) is { } data
+            ? ParseTaskData(data)
+            : null;
+
 
     private static ActivityTaskEntry? ParseTaskData(byte[] data)
     {
