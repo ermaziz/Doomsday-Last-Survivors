@@ -133,8 +133,8 @@ public partial class MainWindow : Window
         _allianceTechEnabled = AppLog.AllianceTechEnabled;
         _survivorHireAutoEnabled = AppLog.SurvivorHireAutoEnabled;
         // An explicit English/Persian choice (tests, snapshots) wins over the
-        // remembered language.
-        var language = persian is null ? AppLog.PersistedLanguage : persian.Value ? "fa" : "en";
+        // remembered language. First launch defaults to Simplified Chinese.
+        var language = persian is null ? AppLog.PersistedLanguage ?? "zh" : persian.Value ? "fa" : "en";
         // The language has to be set before the window is built: every text of
         // the window reads the localizer while it is created.
         Localizer.Instance.SetLanguage(language);
