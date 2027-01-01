@@ -14,6 +14,10 @@ public partial class AutoTrainSettingsWindow : Window
 
     public AutoTrainSettings? Result { get; private set; }
 
+    public AutoTrainSettingsWindow() : this(string.Empty, new AutoTrainSettings())
+    {
+    }
+
     public AutoTrainSettingsWindow(string accountName, AutoTrainSettings settings)
     {
         InitializeComponent();
