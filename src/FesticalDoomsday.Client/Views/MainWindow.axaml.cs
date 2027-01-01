@@ -2139,6 +2139,8 @@ public partial class MainWindow : Window
                 try
                 {
                     _autoTrainPlanStore.Save(AutoTrainPlanStore.KeyFor(account.CapturePath), account.AutoTrain);
+                    if (account.AutoTrain.Enabled && account.IsConnected)
+                        SendAutoTrainPlan(account);
                     saved++;
                 }
                 catch (Exception ex)
