@@ -831,6 +831,15 @@
     "AutoTrainChip": "自动训练",
     "AutoTrainRunning": "训练中",
     "AutoTrainTip": "自动训练尚未启动。可在账号操作菜单中配置并启动。",
-    "AutoTrainDisconnected": "账号已断开连接。"
+    "AutoTrainDisconnected": "账号已断开连接。",
+    "AutoTrainStateStarted": "自动训练已启动，正在按各兵营设置执行。",
+    "AutoTrainStateTraining": "正在训练士兵。",
+    "AutoTrainStateCollecting": "正在收取已完成的士兵。",
+    "AutoTrainStateWaitingBarracks": "等待兵营数据，稍后自动重试。",
+    "AutoTrainStateWaitingResources": "当前资源不足，稍后自动重试。",
+    "AutoTrainStateNoTroopConfig": "没有可用的兵种等级，请检查解锁状态。",
+    "AutoTrainStateRejected": "服务器拒绝了训练请求：{0}",
+    "AutoTrainStateStopped": "自动训练已停止。",
+    "AutoTrainStateDisconnected": "账号已断开，自动训练已暂停。"
   }
 }
