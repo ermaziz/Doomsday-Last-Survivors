@@ -41,7 +41,10 @@ public partial class AutoTrainSettingsWindow : Window
         {
             if (!uint.TryParse(_counts[i].Text, NumberStyles.None, CultureInfo.InvariantCulture, out var count) ||
                 count > 100000)
+            {
+                ValidationText.IsVisible = true;
                 return;
+            }
             result.Barracks[i].Enabled = _enabled[i].IsChecked == true;
             result.Barracks[i].BatchCount = count;
             result.Barracks[i].TroopId = _tiers[i].SelectedIndex switch
