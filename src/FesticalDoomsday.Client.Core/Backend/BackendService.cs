@@ -6197,21 +6197,11 @@ public sealed class BackendService : IDisposable
                 return Array.Empty<FarmTroopDefinition>();
 
             AutoTrainBarrackPlan? configured;
-            lock (_autoTrainLock)
-                configured = _autoTrainPlans.GetValueOrDefault(troopType);
-            if (configured is { TroopId: > 0 } fixedChoice)
-            {
-                if (fixedChoice.TroopId != tiers.Tier1 && fixedChoice.TroopId != tiers.Tier2)
-                    return Array.Empty<FarmTroopDefinition>();
-                return FarmCatalog.Troop(fixedChoice.TroopId) is { } selected
-                    ? [selected]
-                    : Array.Empty<FarmTroopDefinition>();
-            }
-
             HashSet<uint> rejected;
             bool tier1Only;
             lock (_autoTrainLock)
             {
+                configured = _autoTrainPlans.GetValueOrDefault(troopType);
                 rejected = _autoTrainRejectedArmyIds.TryGetValue(barrackId, out var rejectedIds)
                     ? new HashSet<uint>(rejectedIds)
                     : [];
@@ -6222,6 +6212,16 @@ public sealed class BackendService : IDisposable
                         rejected.Add(troopId);
                 }
                 tier1Only = _autoTrainTier1OnlyUntilUtc.TryGetValue(barrackId, out var until) && until > DateTime.UtcNow;
+            }
+
+            if (configured is { TroopId: > 0 } fixedChoice)
+            {
+                if ((fixedChoice.TroopId != tiers.Tier1 && fixedChoice.TroopId != tiers.Tier2) ||
+                    rejected.Contains(fixedChoice.TroopId))
+                    return Array.Empty<FarmTroopDefinition>();
+                return FarmCatalog.Troop(fixedChoice.TroopId) is { } selected
+                    ? [selected]
+                    : Array.Empty<FarmTroopDefinition>();
             }
 
             var troopIds = tier1Only ? new[] { tiers.Tier1 } : new[] { tiers.Tier2, tiers.Tier1 };
@@ -6258,9 +6258,9 @@ public sealed class BackendService : IDisposable
             uint batchCount = 0;
             if (!collect)
             {
+                var troopType = AutoTrainBarrackTroopType(barrackId);
                 lock (_autoTrainLock)
                 {
-                    var troopType = AutoTrainBarrackTroopType(barrackId);
                     var configuredBatch = _autoTrainPlans.GetValueOrDefault(troopType)?.BatchCount ?? 0;
                     batchCount = configuredBatch > 0 ? configuredBatch : _autoTrainCount;
                 }
