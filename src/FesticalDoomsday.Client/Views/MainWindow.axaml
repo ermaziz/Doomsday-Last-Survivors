@@ -115,6 +115,7 @@
                         <MenuItem Header="{loc:Loc Key=AutoFarmToggleOff}" Click="EnableAutoFarmMenu_Click" />
                         <MenuItem Header="{loc:Loc Key=MenuDisableAutoFarm}" Click="DisableAutoFarmMenu_Click" />
                         <Separator />
+                        <MenuItem Header="{loc:Loc Key=MenuConfigureAutoTraining}" Click="ConfigureAutoTrainSelected_Click" />
                         <MenuItem Header="{loc:Loc Key=MenuStartAutoTraining}" Click="StartAutoTrainSelected_Click" />
                         <MenuItem Header="{loc:Loc Key=MenuStopAutoTraining}" Click="StopAutoTrainSelected_Click" />
                         <Separator />
