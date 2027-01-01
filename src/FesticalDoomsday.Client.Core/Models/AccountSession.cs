@@ -1288,6 +1288,8 @@ public sealed class AccountSession : INotifyPropertyChanged
         Raise(nameof(BountyChipTip));
         Raise(nameof(AutoSpinLabel));
         Raise(nameof(TransportTip));
+        Raise(nameof(AutoTrainChipText));
+        Raise(nameof(AutoTrainTip));
         Raise(nameof(FarmRunningTip));
         Raise(nameof(CityGrowthButtonText));
         Raise(nameof(CityGrowthTip));
