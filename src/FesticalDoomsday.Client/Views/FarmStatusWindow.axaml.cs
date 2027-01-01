@@ -18,6 +18,8 @@ public partial class FarmStatusWindow : Window
 
     private readonly Dictionary<ulong, FarmRow> _rows = new();
     private readonly DispatcherTimer _etaTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private int _activeMarchCount;
+    private ulong _pausedMarchCount;
 
     public FarmStatusWindow() : this(null)
     {
@@ -31,7 +33,12 @@ public partial class FarmStatusWindow : Window
         WindowDrag.Attach(this);
         _etaTimer.Tick += (_, _) => RefreshEtaRows();
         _etaTimer.Start();
-        Closed += (_, _) => _etaTimer.Stop();
+        Localizer.Instance.LanguageChanged += OnLanguageChanged;
+        Closed += (_, _) =>
+        {
+            _etaTimer.Stop();
+            Localizer.Instance.LanguageChanged -= OnLanguageChanged;
+        };
     }
 
     public void ApplyFarmState(JsonElement message)
@@ -41,6 +48,7 @@ public partial class FarmStatusWindow : Window
             && pausedValue.TryGetUInt64(out var pausedNumber)
             ? pausedNumber
             : 0UL;
+        _pausedMarchCount = pausedCount;
         UpdatePausedButton(pausedCount);
 
         if (!message.TryGetProperty("marches", out var marches) || marches.ValueKind != JsonValueKind.Array)
@@ -84,10 +92,12 @@ public partial class FarmStatusWindow : Window
             seen.Add(marchIndex);
             orderedRows.Add(row);
 
-            row.Title.Text = $"March #{marchIndex}  -  {state}";
-            row.Target.Text = targetType == 5
-                ? $"Gathering {ResourceName(resourceType)} Lv.{resourceLevel} / node {targetId}"
-                : $"Target type {targetType} / {targetId}";
+            row.State = state;
+            row.TargetType = targetType;
+            row.ResourceType = resourceType;
+            row.ResourceLevel = resourceLevel;
+            row.TargetId = targetId;
+            UpdateLocalizedRow(row);
             row.Progress.Foreground = Brush(progressState.ForegroundBrushKey);
             row.Start = hideEta ? null : ParseUtc(GetString(march, "start_utc"));
             row.End = hideEta ? null : ParseUtc(GetString(march, "end_utc"));
@@ -109,7 +119,8 @@ public partial class FarmStatusWindow : Window
                 MarchList.Children.Add(root);
         }
 
-        MarchCount.Text = count == 1 ? "1 active march" : $"{count} active marches";
+        _activeMarchCount = count;
+        UpdateMarchCountText();
         RecallAllButton.IsEnabled = count > 0;
         RefreshEtaRows();
     }
@@ -129,7 +140,7 @@ public partial class FarmStatusWindow : Window
             {
                 var timeoutRemainingSeconds = Math.Max(0, (deadline - now).TotalSeconds);
                 progress.Value = Math.Clamp(timeoutRemainingSeconds / timeoutTotal * 100, 0, 100);
-                label.Text = "ETA unavailable";
+                label.Text = Localizer.Instance["FarmEtaUnavailable"];
                 continue;
             }
 
@@ -143,12 +154,12 @@ public partial class FarmStatusWindow : Window
             var remaining = endUtc - now;
             if (remaining <= TimeSpan.Zero)
             {
-                label.Text = "ETA complete";
+                label.Text = Localizer.Instance["FarmEtaComplete"];
                 progress.Value = 100;
                 continue;
             }
 
-            label.Text = $"ETA {FormatEta((ulong)Math.Ceiling(remaining.TotalSeconds))}";
+            label.Text = Localizer.Instance.Format("FarmEta", FormatEta((ulong)Math.Ceiling(remaining.TotalSeconds)));
             if (start is { } startUtc && endUtc > startUtc)
             {
                 var total = endUtc - startUtc;
@@ -158,8 +169,8 @@ public partial class FarmStatusWindow : Window
                     : elapsed.TotalMilliseconds / total.TotalMilliseconds * 100;
                 var elapsedPercent = Math.Clamp(percent, 0, 100);
                 progress.Value = elapsedPercent;
-                label.Text = $"ETA {FormatEta((ulong)Math.Ceiling(remaining.TotalSeconds))} · {elapsedPercent:F0}% elapsed";
-                ToolTip.SetTip(progress, $"Started {startUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\nEnds {endUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+                label.Text = Localizer.Instance.Format("FarmEtaElapsed", FormatEta((ulong)Math.Ceiling(remaining.TotalSeconds)), elapsedPercent.ToString("F0", System.Globalization.CultureInfo.CurrentCulture));
+                ToolTip.SetTip(progress, Localizer.Instance.Format("FarmStarted", startUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")) + "\n" + Localizer.Instance.Format("FarmEnds", endUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")));
             }
             else
             {
@@ -212,7 +223,7 @@ public partial class FarmStatusWindow : Window
 
         var recall = new Button
         {
-            Content = "Recall",
+            Content = Localizer.Instance["FarmRecall"],
             Width = 82,
             Height = 32,
             Tag = marchIndex,
@@ -257,14 +268,14 @@ public partial class FarmStatusWindow : Window
             ? parsed
             : null;
 
-    private static string ResourceName(uint resourceType) => resourceType switch
+    private static string ResourceName(uint resourceType) => Localizer.Instance[resourceType switch
     {
-        1 => "Food",
-        2 => "Wood",
-        3 => "Steel",
-        4 => "Oil",
-        _ => "Unknown resource"
-    };
+        1 => "FarmFood",
+        2 => "FarmWood",
+        3 => "FarmSteel",
+        4 => "FarmOil",
+        _ => "FarmUnknownResource"
+    }];
 
     private static string FormatEta(ulong seconds)
     {
@@ -336,9 +347,39 @@ public partial class FarmStatusWindow : Window
     private void UpdatePausedButton(ulong pausedCount)
     {
         ResumePausedButton.IsVisible = pausedCount > 0;
-        ResumePausedButton.Content = pausedCount == 1
-            ? "Resume 1 march"
-            : $"Resume {pausedCount} marches";
+        ResumePausedButton.Content = Localizer.Instance.Format("FarmResumeMarches", pausedCount);
+    }
+
+    private void UpdateMarchCountText() =>
+        MarchCount.Text = _activeMarchCount == 1
+            ? Localizer.Instance["FarmActiveMarchOne"]
+            : Localizer.Instance.Format("FarmActiveMarchMany", _activeMarchCount);
+
+    private static string LocalizedState(string state) => Localizer.Instance[state switch
+    {
+        "marching" => "FarmStateMarching",
+        "returning" => "FarmStateReturning",
+        "recalling" => "FarmStateRecalling",
+        _ => "FarmStateMarching"
+    }];
+
+    private void UpdateLocalizedRow(FarmRow row)
+    {
+        row.Title.Text = Localizer.Instance.Format("FarmMarchTitle", row.MarchIndex, LocalizedState(row.State));
+        row.Target.Text = row.TargetType == 5
+            ? Localizer.Instance.Format("FarmGatheringTarget", ResourceName(row.ResourceType), row.ResourceLevel, row.TargetId)
+            : Localizer.Instance.Format("FarmTargetType", row.TargetType, row.TargetId);
+        if (row.Root.Child is Grid grid && grid.Children.OfType<Button>().FirstOrDefault() is { } recall)
+            recall.Content = Localizer.Instance["FarmRecall"];
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        UpdateMarchCountText();
+        UpdatePausedButton(_pausedMarchCount);
+        foreach (var row in _rows.Values)
+            UpdateLocalizedRow(row);
+        RefreshEtaRows();
     }
 
     private void Settings_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => SettingsRequested?.Invoke();
@@ -357,6 +398,11 @@ public partial class FarmStatusWindow : Window
         public required ProgressBar Progress { get; init; }
         public required ulong Hero1 { get; set; }
         public required ulong Hero2 { get; set; }
+        public string State { get; set; } = "marching";
+        public uint TargetType { get; set; }
+        public uint ResourceType { get; set; }
+        public uint ResourceLevel { get; set; }
+        public ulong TargetId { get; set; }
         public DateTimeOffset? Start { get; set; }
         public DateTimeOffset? End { get; set; }
         public DateTimeOffset? TimeoutEnd { get; set; }
