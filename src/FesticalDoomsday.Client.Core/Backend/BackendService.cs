@@ -41,6 +41,7 @@ internal sealed class BackendCommand
     public uint? SubType { get; init; }
     public ulong? Amount { get; init; }
     public JsonElement? FarmPlan { get; init; }
+    public JsonElement? TrainingPlan { get; init; }
 
     /// <summary>Daily free survivor hire banner type: 1 = normal, 2 = advanced (omit = both).</summary>
     public uint? SurvivorHireType { get; init; }
@@ -135,6 +136,10 @@ internal sealed class BackendCommand
                 FarmPlan = root.TryGetProperty("plan", out var farmPlan) &&
                            farmPlan.ValueKind == JsonValueKind.Object
                     ? farmPlan.Clone()
+                    : null,
+                TrainingPlan = root.TryGetProperty("plan", out var trainingPlan) &&
+                               trainingPlan.ValueKind == JsonValueKind.Object
+                    ? trainingPlan.Clone()
                     : null
             };
         }
@@ -1979,6 +1984,7 @@ public sealed class BackendService : IDisposable
         // Barracks whose basic unit was refused (error 102 or 5804): no automatic training there until this monotonic time.
         private readonly Dictionary<uint, double> _autoTrainBarrackBlockedUntil = new();
         private readonly Dictionary<uint, AutoTrainChoice> _autoTrainChoices = new();
+        private readonly Dictionary<uint, AutoTrainBarrackPlan> _autoTrainPlans = new();
         private readonly Dictionary<uint, AutoTrainCapacityLimit> _autoTrainCapacityLimits = new();
         private readonly Dictionary<uint, AutoTrainAccepted> _autoTrainAccepted = new();
         private readonly HashSet<uint> _autoTrainAcceptedWork = new();
@@ -1990,6 +1996,7 @@ public sealed class BackendService : IDisposable
         private Thread? _autoTrainWorker;
         private volatile bool _autoTrainWorkerStop;
         private sealed record AutoTrainChoice(uint ArmyId, uint BatchCount);
+        private sealed record AutoTrainBarrackPlan(bool Enabled, uint TroopId, uint BatchCount);
         private sealed record AutoTrainCapacityLimit(uint BarracksLevel, uint BatchCount);
         private sealed record AutoTrainAccepted(uint ArmyId, uint BatchCount, uint BarracksLevel);
         private sealed record AutoTrainPending(uint BarrackId, bool Collect, uint ArmyId, uint BatchCount, double SentAt);
@@ -2550,7 +2557,7 @@ public sealed class BackendService : IDisposable
                     StopRefinery("Refinery stopped by user.", report: true);
                     break;
                 case "training_start":
-                    StartAutoTrain(command.Count ?? 0);
+                    StartAutoTrain(command.Count ?? 0, command.TrainingPlan);
                     break;
                 case "training_stop":
                     StopAutoTrain("Automatic troop training stopped by user.", report: true);
@@ -5892,7 +5899,7 @@ public sealed class BackendService : IDisposable
         // the pending awards or straight to the bag), GetBagRes moves the
         // pending awards into the bag, and Uplev raises the Refinery level.
         // Exactly one request is in flight at a time.
-        private void StartAutoTrain(uint count)
+        private void StartAutoTrain(uint count, JsonElement? plan)
         {
             if (_game is null)
             {
@@ -5908,6 +5915,26 @@ public sealed class BackendService : IDisposable
 
             lock (_autoTrainLock)
             {
+                _autoTrainPlans.Clear();
+                if (plan is { ValueKind: JsonValueKind.Object } planValue &&
+                    planValue.TryGetProperty("barracks", out var barracksValue) &&
+                    barracksValue.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var entry in barracksValue.EnumerateArray())
+                    {
+                        if (entry.ValueKind != JsonValueKind.Object ||
+                            !entry.TryGetProperty("troop_type", out var typeValue) ||
+                            !typeValue.TryGetUInt32(out var troopType) || troopType is < 1 or > 4)
+                            continue;
+                        var enabled = !entry.TryGetProperty("enabled", out var enabledValue) ||
+                                      enabledValue.ValueKind != JsonValueKind.False;
+                        var troopId = entry.TryGetProperty("troop_id", out var troopValue) &&
+                                      troopValue.TryGetUInt32(out var parsedTroop) ? parsedTroop : 0;
+                        var batch = entry.TryGetProperty("batch_count", out var batchValue) &&
+                                    batchValue.TryGetUInt32(out var parsedBatch) ? Math.Min(parsedBatch, 100000) : 0;
+                        _autoTrainPlans[troopType] = new AutoTrainBarrackPlan(enabled, troopId, batch);
+                    }
+                }
                 _autoTrainCount = count;
                 _autoTrainEnabled = true;
                 ResetAutoTrainProgress();
@@ -6063,6 +6090,10 @@ public sealed class BackendService : IDisposable
                         break;
                     }
 
+                    // Disabled barracks still collect completed work, but do not start another batch.
+                    if (_autoTrainPlans.TryGetValue(barrack.TroopType, out var configuredPlan) && !configuredPlan.Enabled)
+                        continue;
+
                     // A barracks paused after error 102 or 5804 on its basic unit is skipped for training; collection still runs.
                     if (_autoTrainBarrackBlockedUntil.GetValueOrDefault(barrackId) > now)
                         continue;
@@ -6165,6 +6196,18 @@ public sealed class BackendService : IDisposable
             if (!AutoTrainTierTroopIds.TryGetValue(troopType, out var tiers))
                 return Array.Empty<FarmTroopDefinition>();
 
+            AutoTrainBarrackPlan? configured;
+            lock (_autoTrainLock)
+                configured = _autoTrainPlans.GetValueOrDefault(troopType);
+            if (configured is { TroopId: > 0 } fixedChoice)
+            {
+                if (fixedChoice.TroopId != tiers.Tier1 && fixedChoice.TroopId != tiers.Tier2)
+                    return Array.Empty<FarmTroopDefinition>();
+                return FarmCatalog.Troop(fixedChoice.TroopId) is { } selected
+                    ? [selected]
+                    : Array.Empty<FarmTroopDefinition>();
+            }
+
             HashSet<uint> rejected;
             bool tier1Only;
             lock (_autoTrainLock)
@@ -6216,7 +6259,11 @@ public sealed class BackendService : IDisposable
             if (!collect)
             {
                 lock (_autoTrainLock)
-                    batchCount = _autoTrainCount;
+                {
+                    var troopType = AutoTrainBarrackTroopType(barrackId);
+                    var configuredBatch = _autoTrainPlans.GetValueOrDefault(troopType)?.BatchCount ?? 0;
+                    batchCount = configuredBatch > 0 ? configuredBatch : _autoTrainCount;
+                }
                 if (batchCount == 0)
                 {
                     PlayerBaseInfo? player;
