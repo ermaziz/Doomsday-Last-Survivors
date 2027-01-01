@@ -1,7 +1,8 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
         x:Class="FesticalDoomsday.Client.Views.UpdateOpcodesWindow"
-        Title="Update Client"
+        Title="{loc:Loc Key=UpdateOpcodes}"
         Width="800" Height="680"
         MinWidth="680" MinHeight="540"
         CanResize="True"
@@ -20,7 +21,7 @@
             <TextBlock x:Name="GamePathLabel" Classes="label" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                 <TextBox x:Name="GamePathTextBox" VerticalContentAlignment="Center"
-                         AutomationProperties.Name="Game client folder path" />
+                         AutomationProperties.Name="{loc:Loc Key=UpdateGamePathAutomationName}" />
                 <Button x:Name="BrowseGameButton" Grid.Column="1" />
             </Grid>
         </StackPanel>
