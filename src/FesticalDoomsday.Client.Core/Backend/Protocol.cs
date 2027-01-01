@@ -1135,6 +1135,13 @@ public static class Protocol
     public const ushort EnterGameReply = 0x27A2;
     public const ushort NoviceRecord = 0x2C96;
     public const ushort NoviceRecordAck = 0x2C97;
+    public const ushort NoviceRecordStep = 0x2C99;
+    public const ushort NoviceRecordStepAck = 0x2C9A;
+    public const ushort TaskCityTaskUpdateNotice = 0x2C59;
+    public const ushort TaskCityTaskAwardRequest = 0x2C5A;
+    public const ushort TaskCityTaskAwardReply = 0x2C5B;
+    public const ushort TaskCityCostRequest = 0x30C3;
+    public const ushort TaskCityCostReply = 0x30C4;
     public const ushort CompressPackage = 0x04B3;
     public const ushort GuildBldgList = 0x2870;
     public const ushort GuildCapture = 0x2EEF;
