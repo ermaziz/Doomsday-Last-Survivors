@@ -37,6 +37,7 @@ public partial class MainWindow : Window
     private readonly Queue<ConsoleEntry> _pendingLogs = new();
     private readonly AccountStore _store;
     private readonly AutoFarmPlanStore _planStore;
+    private readonly AutoTrainPlanStore _autoTrainPlanStore;
     private readonly OpcodeUpdateSettingsStore _opcodeUpdateSettings;
     private readonly DispatcherTimer _memoryTimer = new();
     private readonly DispatcherTimer _logFlushTimer = new();
@@ -57,6 +58,7 @@ public partial class MainWindow : Window
     private RefineryWindow? _refineryWindow;
     private FarmStatusWindow? _farmStatusWindow;
     private AutoFarmSettingsWindow? _autoFarmSettingsWindow;
+    private AutoTrainSettingsWindow? _autoTrainSettingsWindow;
     private BagWindow? _bagWindow;
     private InventoryWindow? _inventoryWindow;
     private AutoCollectRewardsWindow? _autoCollectRewardsWindow;
@@ -124,6 +126,7 @@ public partial class MainWindow : Window
     {
         _store = new AccountStore(registryPath);
         _planStore = new AutoFarmPlanStore(AutoFarmPlanStore.PathFor(registryPath));
+        _autoTrainPlanStore = new AutoTrainPlanStore(AutoTrainPlanStore.PathFor(registryPath));
         _opcodeUpdateSettings = new OpcodeUpdateSettingsStore(
             Path.Combine(Path.GetDirectoryName(registryPath) ?? string.Empty, "settings.json"));
         // The remembered level (and language) has to be known before the
@@ -1514,6 +1517,7 @@ public partial class MainWindow : Window
         {
             IsSelected = true
         };
+        _autoTrainPlanStore.LoadInto(AutoTrainPlanStore.KeyFor(path), account.AutoTrain);
         if (_planStore.LoadInto(AutoFarmPlanStore.KeyFor(path), account.AutoFarm))
         {
             if (account.AutoFarm.Enabled)
@@ -2100,45 +2104,93 @@ public partial class MainWindow : Window
         SetStatus(Localizer.Instance.Format("TextAutoFarmSetForSelected", Localizer.Instance[enabled ? "CommonEnabled" : "CommonDisabled"], targets.Count), enabled ? "success" : "info");
     }
 
-    private async void StartAutoTrainSelected_Click(object? sender, RoutedEventArgs e)
+    private async void ConfigureAutoTrainSelected_Click(object? sender, RoutedEventArgs e)
     {
         var targets = GetSelectedAccounts();
-        var connected = targets.Where(account => account.IsConnected).ToArray();
+        if (targets.Count == 0)
+        {
+            SetStatus(Localizer.Instance["TextAutoTrainNoConnectedAccounts"], "warn");
+            return;
+        }
+
+        if (_autoTrainSettingsWindow is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var window = new AutoTrainSettingsWindow(targets[0].DisplayName, targets[0].AutoTrain.Clone());
+        _autoTrainSettingsWindow = window;
+        try
+        {
+            var result = await window.ShowDialog<AutoTrainSettings?>(this);
+            if (result is null)
+                return;
+
+            var saved = 0;
+            foreach (var account in targets)
+            {
+                for (var i = 0; i < AutoTrainSettings.BarrackTypeCount; i++)
+                {
+                    account.AutoTrain.Barracks[i].Enabled = result.Barracks[i].Enabled;
+                    account.AutoTrain.Barracks[i].TroopId = result.Barracks[i].TroopId;
+                    account.AutoTrain.Barracks[i].BatchCount = result.Barracks[i].BatchCount;
+                }
+                try
+                {
+                    _autoTrainPlanStore.Save(AutoTrainPlanStore.KeyFor(account.CapturePath), account.AutoTrain);
+                    saved++;
+                }
+                catch (Exception ex)
+                {
+                    AddLog(account.Name + ": " + ex.Message, "error");
+                }
+            }
+
+            SetStatus(Localizer.Instance.Format("TextAutoTrainSettingsSaved", saved),
+                saved == targets.Count ? "success" : "warn");
+        }
+        finally
+        {
+            if (ReferenceEquals(_autoTrainSettingsWindow, window))
+                _autoTrainSettingsWindow = null;
+        }
+    }
+
+    private void StartAutoTrainSelected_Click(object? sender, RoutedEventArgs e)
+    {
+        var connected = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
         if (connected.Length == 0)
         {
             SetStatus(Localizer.Instance["TextAutoTrainNoConnectedAccounts"], "warn");
             return;
         }
 
-        var dialog = InputDialog.Create(
-            Localizer.Instance["AutoTrainBatchTitle"],
-            Localizer.Instance["AutoTrainBatchLabel"],
-            Localizer.Instance["AutoTrainBatchPlaceholder"],
-            "0");
-        dialog.SetValidation(
-            value => uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) &&
-                     count <= 100000,
-            _ => Localizer.Instance["AutoTrainBatchInvalid"]);
-        var value = await dialog.ShowDialog<string>(this);
-        if (!uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var batchCount) ||
-            batchCount > 100000)
-            return;
-
         var sent = 0;
         foreach (var account in connected)
         {
+            var plan = new
+            {
+                barracks = account.AutoTrain.Barracks.Select((barrack, index) => new
+                {
+                    troop_type = (uint)(index + 1),
+                    enabled = barrack.Enabled,
+                    troop_id = barrack.TroopId,
+                    batch_count = barrack.BatchCount
+                }).ToArray()
+            };
             if (TrySendToBackend(account, new
                 {
                     action = "training_start",
                     account = account.CapturePath,
-                    count = batchCount
+                    count = 0,
+                    plan
                 }))
                 sent++;
         }
 
-        SetStatus(Localizer.Instance.Format("TextAutoTrainStartedForSelected",
-            batchCount == 0 ? Localizer.Instance["AutoTrainBatchAutomatic"] : batchCount.ToString("N0", CultureInfo.InvariantCulture),
-            sent), sent > 0 ? "success" : "warn");
+        SetStatus(Localizer.Instance.Format("TextAutoTrainStartedForSelected", "各兵营独立设置", sent),
+            sent > 0 ? "success" : "warn");
     }
 
     private void StopAutoTrainSelected_Click(object? sender, RoutedEventArgs e)
