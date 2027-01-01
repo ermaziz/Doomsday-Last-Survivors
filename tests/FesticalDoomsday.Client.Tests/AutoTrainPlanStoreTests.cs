@@ -1,4 +1,5 @@
 using System.IO;
+using FesticalDoomsday.Client.Backend;
 using FesticalDoomsday.Client.Models;
 using FesticalDoomsday.Client.Services;
 
@@ -48,7 +49,8 @@ public sealed class AutoTrainPlanStoreTests
         Assert.NotNull(command);
         Assert.Equal("training_start", command!.Action);
         Assert.NotNull(command.TrainingPlan);
-        var barrack = Assert.Single(command.TrainingPlan!.Value.GetProperty("barracks").EnumerateArray());
+        var barracks = command.TrainingPlan!.Value.GetProperty("barracks").EnumerateArray().ToArray();
+        var barrack = Assert.Single(barracks);
         Assert.Equal(1u, barrack.GetProperty("troop_type").GetUInt32());
         Assert.False(barrack.GetProperty("enabled").GetBoolean());
         Assert.Equal(101u, barrack.GetProperty("troop_id").GetUInt32());
