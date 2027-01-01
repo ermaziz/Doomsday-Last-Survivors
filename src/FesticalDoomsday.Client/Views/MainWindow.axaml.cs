@@ -2100,6 +2100,65 @@ public partial class MainWindow : Window
         SetStatus(Localizer.Instance.Format("TextAutoFarmSetForSelected", Localizer.Instance[enabled ? "CommonEnabled" : "CommonDisabled"], targets.Count), enabled ? "success" : "info");
     }
 
+    private async void StartAutoTrainSelected_Click(object? sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedAccounts();
+        var connected = targets.Where(account => account.IsConnected).ToArray();
+        if (connected.Length == 0)
+        {
+            SetStatus(Localizer.Instance["TextAutoTrainNoConnectedAccounts"], "warn");
+            return;
+        }
+
+        var dialog = InputDialog.Create(
+            Localizer.Instance["AutoTrainBatchTitle"],
+            Localizer.Instance["AutoTrainBatchLabel"],
+            Localizer.Instance["AutoTrainBatchPlaceholder"],
+            "0");
+        dialog.SetValidation(
+            value => uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) &&
+                     count <= 100000,
+            _ => Localizer.Instance["AutoTrainBatchInvalid"]);
+        var value = await dialog.ShowDialog<string>(this);
+        if (!uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var batchCount) ||
+            batchCount > 100000)
+            return;
+
+        var sent = 0;
+        foreach (var account in connected)
+        {
+            if (TrySendToBackend(account, new
+                {
+                    action = "training_start",
+                    account = account.CapturePath,
+                    count = batchCount
+                }))
+                sent++;
+        }
+
+        SetStatus(Localizer.Instance.Format("TextAutoTrainStartedForSelected",
+            batchCount == 0 ? Localizer.Instance["AutoTrainBatchAutomatic"] : batchCount.ToString("N0", CultureInfo.InvariantCulture),
+            sent), sent > 0 ? "success" : "warn");
+    }
+
+    private void StopAutoTrainSelected_Click(object? sender, RoutedEventArgs e)
+    {
+        var connected = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
+        var sent = 0;
+        foreach (var account in connected)
+        {
+            if (TrySendToBackend(account, new
+                {
+                    action = "training_stop",
+                    account = account.CapturePath
+                }))
+                sent++;
+        }
+
+        SetStatus(Localizer.Instance.Format("TextAutoTrainStoppedForSelected", sent),
+            sent > 0 ? "info" : "warn");
+    }
+
     private void SetSelectedAutoRefinery(bool enabled)
     {
         var targets = GetSelectedAccounts();
