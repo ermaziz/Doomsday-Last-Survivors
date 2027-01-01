@@ -107,7 +107,7 @@ public partial class WebView2InstallWindow : Window
                 InstallProgress.Value = 100;
                 MessageText.Text = Localizer.Instance["WebView2InstallComplete"];
                 CancelButton.IsEnabled = true;
-                CancelButton.Content = "Close";
+                CancelButton.Content = Localizer.Instance["WebView2Close"];
                 InstallButton.IsVisible = false;
             }
             else
@@ -122,7 +122,7 @@ public partial class WebView2InstallWindow : Window
             MessageText.Text = Localizer.Instance["WebView2ManualInstall"];
             InstallProgress.IsVisible = false;
             CancelButton.IsEnabled = true;
-            CancelButton.Content = "Close";
+            CancelButton.Content = Localizer.Instance["WebView2Close"];
             InstallButton.IsVisible = false;
         }
     }
