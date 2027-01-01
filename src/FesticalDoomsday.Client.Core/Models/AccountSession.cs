@@ -1113,6 +1113,9 @@ public sealed class AccountSession : INotifyPropertyChanged
     /// <summary>The plan the SET AUTO FARM form of this account saved.</summary>
     public AutoFarmSettings AutoFarm { get; } = new();
 
+    /// <summary>The saved per-barracks automatic troop training preferences.</summary>
+    public AutoTrainSettings AutoTrain { get; } = new();
+
     /// <summary>The Auto Farm health line of each slot, oldest state last-written; index 0-4.</summary>
     public IReadOnlyList<FarmSlotStatus> FarmSlotStatuses => _farmSlotStatuses;
 
