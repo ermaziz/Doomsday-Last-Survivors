@@ -828,5 +828,9 @@
   "AutoTrainCountHint": "Set batch size to 0 to calculate it from current resources. Each barracks family is saved independently.",
   "AutoTrainSave": "Save settings",
   "TextAutoTrainSettingsSaved": "Saved automatic training settings for {0} accounts.",
-  "AutoTrainPerBarrackConfig": "Per-barracks settings"
+  "AutoTrainPerBarrackConfig": "Per-barracks settings",
+  "AutoTrainChip": "Training",
+  "AutoTrainRunning": "Training",
+  "AutoTrainTip": "Automatic training is not running. Configure and start it from the account actions menu.",
+  "AutoTrainDisconnected": "Account disconnected."
 }
