@@ -3476,12 +3476,12 @@ public partial class MainWindow : Window
                     var trainingMessage = GetString(message, "message") ?? string.Empty;
                     if (trainingMessage.Length > 0)
                     {
-                        var level = trainingStatus is "rejected" or "waiting_resources" or "waiting_barracks" or "no_troop_config"
+                        var trainingLogLevel = trainingStatus is "rejected" or "waiting_resources" or "waiting_barracks" or "no_troop_config"
                             ? "warn"
                             : trainingStatus is "started" or "training" or "collecting"
                                 ? "success"
                                 : "info";
-                        AddLog(prefix + trainingMessage, level);
+                        AddLog(prefix + trainingMessage, trainingLogLevel);
                     }
                     return;
                 }
