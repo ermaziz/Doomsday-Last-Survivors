@@ -3994,8 +3994,8 @@ public sealed class BackendService : IDisposable
                 return;
             try
             {
-                game.Send(Protocol.BuildTaskInfoRequest());
-                game.Send(Protocol.BuildMistRequest());
+                game.SendPaced(Protocol.BuildTaskInfoRequest());
+                game.SendPaced(Protocol.BuildMistRequest());
             }
             catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
             {
@@ -4234,7 +4234,7 @@ public sealed class BackendService : IDisposable
 
             try
             {
-                game.Send(next.Kind switch
+                game.SendPaced(next.Kind switch
                 {
                     ShelterStepKind.FogRecord => Protocol.BuildNoviceRecord(next.Id),
                     ShelterStepKind.TaskCost => Protocol.BuildTaskCityCostRequest(next.Id),
@@ -6303,7 +6303,7 @@ public sealed class BackendService : IDisposable
 
             try
             {
-                game.Send(request);
+                game.SendPaced(request);
                 EmitAutoTrainState(true, collect ? "collecting" : "training",
                     collect ? $"Collecting completed troops from barrack {barrackId}." :
                         $"Training troop {armyId} in barrack {barrackId}.");
