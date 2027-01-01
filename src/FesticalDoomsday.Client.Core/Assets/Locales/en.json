@@ -831,6 +831,15 @@
     "AutoTrainChip": "Training",
     "AutoTrainRunning": "Training",
     "AutoTrainTip": "Automatic training is not running. Configure and start it from the account actions menu.",
-    "AutoTrainDisconnected": "Account disconnected."
+    "AutoTrainDisconnected": "Account disconnected.",
+    "AutoTrainStateStarted": "Automatic training started with the saved barracks settings.",
+    "AutoTrainStateTraining": "Training troops.",
+    "AutoTrainStateCollecting": "Collecting completed troops.",
+    "AutoTrainStateWaitingBarracks": "Waiting for barracks data; will retry automatically.",
+    "AutoTrainStateWaitingResources": "Not enough resources; will retry automatically.",
+    "AutoTrainStateNoTroopConfig": "No eligible troop tier is available. Check troop unlocks.",
+    "AutoTrainStateRejected": "The server rejected the training request: {0}",
+    "AutoTrainStateStopped": "Automatic training stopped.",
+    "AutoTrainStateDisconnected": "Account disconnected; automatic training is paused."
   }
 }
