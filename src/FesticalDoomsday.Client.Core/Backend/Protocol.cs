@@ -265,6 +265,12 @@ public sealed record CityBuildWorkInfo(
 public sealed class CityInfoSnapshot
 {
     public IReadOnlyList<CityBuildingInfo> Buildings { get; init; } = Array.Empty<CityBuildingInfo>();
+    /// <summary>Level-0 records: nothing to upgrade, but they may be ruins waiting to be rebuilt.</summary>
+    public IReadOnlyList<CityBuildingInfo> UnbuiltBuildings { get; init; } = Array.Empty<CityBuildingInfo>();
+    /// <summary>Building records this client could not decode; when non-zero, Buildings may be incomplete.</summary>
+    public int SkippedBuildingRecords { get; init; }
+    /// <summary>CityInfo.NoobId: the tutorial variant that decides which fog covers each tile.</summary>
+    public uint NoobId { get; init; }
     public IReadOnlyList<CityBuildWorkInfo> Works { get; init; } = Array.Empty<CityBuildWorkInfo>();
     public IReadOnlyList<CityBuildWorkInfo> QueueSlots { get; init; } = Array.Empty<CityBuildWorkInfo>();
     public bool CityKnown { get; init; }
@@ -4414,7 +4420,11 @@ public static class Protocol
             return snapshot;
 
         var buildings = new List<CityBuildingInfo>();
-        foreach (var field in Parse(cityBytes))
+        var unbuilt = new List<CityBuildingInfo>();
+        var skippedRecords = 0;
+        var cityFields = Parse(cityBytes);
+        var noobId = CheckedUInt32(GetVarint(cityFields, LayoutField("CityInfo", "NoobId", 7)));
+        foreach (var field in cityFields)
         {
             if (field.Number != LayoutField("CityInfo", "Buildings", 1) || !field.IsBytes)
                 continue;
@@ -4425,12 +4435,12 @@ public static class Protocol
                 var id = GetVarint(building, LayoutField("BuildingInfo", "Id", 1));
                 var type = CheckedUInt32(GetVarint(building, LayoutField("BuildingInfo", "Type", 2)));
                 var level = CheckedUInt32(GetVarint(building, LayoutField("BuildingInfo", "Level", 3)));
-                if (id == 0 || type == 0 || level == 0)
+                if (id == 0 || type == 0)
                     continue;
 
                 var (positionX, positionY, hasPosition) = ParseCityCoord(
                     GetBytes(building, LayoutField("BuildingInfo", "Position", 4)));
-                buildings.Add(new CityBuildingInfo(
+                (level == 0 ? unbuilt : buildings).Add(new CityBuildingInfo(
                     id,
                     type,
                     level,
@@ -4441,6 +4451,7 @@ public static class Protocol
             catch (ProtocolError)
             {
                 // Skip an individual building record that this game build cannot decode.
+                skippedRecords++;
             }
         }
 
@@ -4449,7 +4460,10 @@ public static class Protocol
             return new CityInfoSnapshot
             {
                 Buildings = buildings,
+                UnbuiltBuildings = unbuilt,
+                SkippedBuildingRecords = skippedRecords,
                 CityKnown = true,
+                NoobId = noobId,
                 ErrorCode = snapshot.ErrorCode
             };
         }
@@ -4459,11 +4473,14 @@ public static class Protocol
         return new CityInfoSnapshot
         {
             Buildings = buildings,
+            UnbuiltBuildings = unbuilt,
+            SkippedBuildingRecords = skippedRecords,
             Works = queueSnapshot.Works,
             QueueSlots = queueSnapshot.QueueSlots,
             CityKnown = true,
             QueueKnown = queueSnapshot.Known,
             SecondQueueOpen = queueSnapshot.SecondQueueOpen,
+            NoobId = noobId,
             ErrorCode = snapshot.ErrorCode
         };
     }
