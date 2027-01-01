@@ -30,6 +30,7 @@ public sealed class ServerClosedException : IOException
 internal sealed class GameClient : IDisposable
 {
     private readonly object _sendLock = new();
+    private long _lastPacedSendTimestamp;
     private readonly object _recvLock = new();
     private readonly Protocol.FrameReader _reader = new();
     private readonly Queue<(ushort Opcode, byte[] Body)> _queue = new();
@@ -51,6 +52,15 @@ internal sealed class GameClient : IDisposable
     }
 
     public string Host { get; }
+    public bool IsOpen
+    {
+        get
+        {
+            var socket = Volatile.Read(ref _socket);
+            try { return socket?.Connected == true; }
+            catch (ObjectDisposedException) { return false; }
+        }
+    }
     public int Port { get; }
     public double Timeout { get; }
 
@@ -201,6 +211,20 @@ internal sealed class GameClient : IDisposable
     public void Dispose() => Close();
 
     // ---- raw frames -------------------------------------------------------
+
+    /// <summary>Send a frame with a short per-client spacing for automation request bursts.</summary>
+    public void SendPaced(byte[] frame, int minimumIntervalMilliseconds = 100)
+    {
+        lock (_sendLock)
+        {
+            var elapsed = Stopwatch.GetElapsedTime(_lastPacedSendTimestamp);
+            var remaining = TimeSpan.FromMilliseconds(Math.Max(0, minimumIntervalMilliseconds)) - elapsed;
+            if (_lastPacedSendTimestamp != 0 && remaining > TimeSpan.Zero)
+                Thread.Sleep(remaining);
+            Send(frame);
+            _lastPacedSendTimestamp = Stopwatch.GetTimestamp();
+        }
+    }
 
     public void Send(byte[] frame)
     {
