@@ -95,7 +95,7 @@
                         <MenuItem Header="{loc:Loc Key=MenuRemoveGroup}" Click="RemoveSelectedGroupMenu_Click" />
                         <Separator />
                         <MenuItem x:Name="JoinSelectedMenuItem" Header="{loc:Loc Key=MenuJoinAlliance}" 
-                            Click="JoinSelectedMenu_Click" ToolTip.Tip="Requires a connected account" />
+                            Click="JoinSelectedMenu_Click" ToolTip.Tip="{loc:Loc Key=RequiresConnectedAccount}" />
                         <MenuItem x:Name="LeaveSelectedMenuItem" Header="{loc:Loc Key=MenuLeaveCurrentAlliance}" 
                             Click="LeaveSelectedMenu_Click" ToolTip.Tip="Requires a connected account" />
                         <Separator />
@@ -250,7 +250,7 @@
                                             <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected}"
                                                       VerticalAlignment="Center" Margin="0,0,8,0"
                                                       Width="14" Height="14" MinWidth="14" MinHeight="14"
-                                                      ToolTip.Tip="Select account">
+                                                      ToolTip.Tip="{loc:Loc Key=SelectAccount}">
                                                 <CheckBox.Template>
                                                     <ControlTemplate>
                                                         <Grid Width="14" Height="14">
