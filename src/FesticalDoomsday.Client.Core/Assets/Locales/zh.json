@@ -798,6 +798,14 @@
     "WebView2InstallComplete": "安装完成。请重新启动直接登录。",
     "WebView2InstallFailed": "安装失败：{0}",
     "WebView2ManualInstall": "请手动安装 Microsoft Edge WebView2 运行时，然后重新启动应用程序。",
-    "WebView2InstallerDetectedFailure": "安装程序退出代码为 {0}，但未检测到运行时。"
+    "WebView2InstallerDetectedFailure": "安装程序退出代码为 {0}，但未检测到运行时。",
+    "AutoTrainingStart": "开始自动训练",
+    "AutoTrainingOn": "自动训练：开启",
+    "AutoTrainingTip": "自动管理兵营，训练可用兵种并在完成后收兵。",
+    "AutoTrainingTipRunning": "自动训练正在运行。",
+    "AutoTrainingChipRunning": "训练中",
+    "AutoTrainingChipOff": "训练关闭",
+    "TextAutoTrainingStarted": "已为 {0} 个账号启动自动训练。",
+    "TextAutoTrainingStopped": "已为 {0} 个账号停止自动训练。"
   }
 }
