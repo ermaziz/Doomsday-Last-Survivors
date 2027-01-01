@@ -2213,6 +2213,7 @@ public sealed class BackendService : IDisposable
             public int ActivitiesClaimed { get; set; }
             public int MallClaimed { get; set; }
             public int AllianceFortClaims { get; set; }
+            public int MailClaimed { get; set; }
             public List<ResourceGrant> AllianceFortResources { get; } = [];
             public int Errors { get; set; }
             public string? Error { get; set; }
@@ -3919,6 +3920,8 @@ public sealed class BackendService : IDisposable
         }
 
         /// <summary>False once this account's connection is closed or the backend has moved on; loops stop quietly.</summary>
+        private bool IsLinkOpen(GameClient game) => !_shutdown && ReferenceEquals(_game, game) && game.IsOpen;
+
         private void CollectMailRewards(GameClient game, GiftCollectOutcome outcome)
         {
             ulong[] announcedIds;
@@ -10807,6 +10810,8 @@ public sealed class BackendService : IDisposable
                     CollectActivityRewards(game, outcome);
                 if (!_shutdown && _game is not null && !_giftCollectCancelRequested)
                     CollectMallRewards(game, outcome);
+                if (!_shutdown && _game is not null && !_giftCollectCancelRequested)
+                    CollectMailRewards(game, outcome);
             }
             catch (Exception exception) when (exception is IOException or SocketException
                                               or ObjectDisposedException or InvalidOperationException)
@@ -10850,13 +10855,14 @@ public sealed class BackendService : IDisposable
                 ["gifts_claimed"] = outcome.GiftsClaimed,
                 ["activities_claimed"] = outcome.ActivitiesClaimed,
                 ["mall_claimed"] = outcome.MallClaimed,
+                ["mail_claimed"] = outcome.MailClaimed,
                 ["alliance_fort_claims"] = outcome.AllianceFortClaims,
                 ["alliance_fort_resources"] = fortResources,
                 ["errors"] = outcome.Errors
             });
 
             var total = outcome.GiftsClaimed + outcome.ActivitiesClaimed + outcome.MallClaimed +
-                        outcome.AllianceFortClaims;
+                        outcome.MailClaimed + outcome.AllianceFortClaims;
             if (total > 0 || outcome.Errors > 0 || outcome.Error is not null)
             {
                 Log($"Reward collect: {outcome.GiftsClaimed} alliance gifts, " +
