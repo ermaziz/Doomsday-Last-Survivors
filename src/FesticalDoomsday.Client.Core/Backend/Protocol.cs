@@ -192,6 +192,35 @@ public sealed record KsBattleStageInfo(
 /// <summary>Reply of the batch activity-task claim: how many tasks it paid out, plus the server error code.</summary>
 public sealed record ActivityAllTaskRewardResult(uint ActivityId, uint SubId, int ClaimedCount, int ErrorCode);
 
+public sealed record TrainWorkRecord(
+    uint ArmyId,
+    ulong Count,
+    long StartTime,
+    long EndTime,
+    int WorkStatus,
+    uint OldArmyId,
+    uint BarrackId,
+    long WorkTimeLength);
+
+public sealed record AutoMailEntry(
+    ulong Id,
+    uint ReadFlag,
+    bool HasAttachments,
+    bool HasUnclaimedAttachments);
+
+public sealed record MailListReply(int ErrorCode, IReadOnlyList<AutoMailEntry> Mails);
+
+public enum MailOperatorAction : uint
+{
+    Read = 1,
+    /// <summary>MailReadFlag.Extract: claim the attachments of a mail. Used for reward claiming.</summary>
+    Extract = 3,
+    /// <summary>MailReadFlag.Collect marks a mail as a favourite; it does not claim rewards.</summary>
+    Collect = 6
+}
+
+public sealed record MailOperatorResult(int ErrorCode);
+
 /// <summary>Reply of the per-activity NewMall fetch-all claim.</summary>
 public sealed record NewMallFetchAllResult(uint ActivityId, int ErrorCode);
 
@@ -964,6 +993,15 @@ public static class Protocol
     public const ushort NewMallFetchAllTaskRewardReply = 0x3742;
     public const ushort PlayerBaseNotice = 0x2713;
     public const ushort MailNewNotice = 0x2787;
+    public const ushort MailListRequest = 0x2785;
+    public const ushort MailListReplyOpcode = 0x2786;
+    public const ushort MailIdListNotice = 0x2784;
+    public const ushort MailOperatorRequest = 0x2788;
+    public const ushort MailOperatorReply = 0x2789;
+    public const uint MailOperatorReadFlag = (uint)MailOperatorAction.Read;
+    public const uint MailOperatorCollectFlag = (uint)MailOperatorAction.Collect;
+    public const uint MailOperatorExtractFlag = (uint)MailOperatorAction.Extract;
+
     public const ushort GuildJoinNotice = 0x2744;
     public const ushort GuildQuitNotice = 0x2745;
     public const ushort GuildJoinRequest = 0x2746;
@@ -976,6 +1014,15 @@ public static class Protocol
     public const ushort AllHeroNotice = 0x277E;
     public const ushort UpdateHeroNotice = 0x277F;
     public const ushort HeroAttrNotice = 0x281B;
+    // ---- barrack training (MsgType values around UpdateTrainNotice) ---------
+    public const ushort UpdateTrainNotice = 0x28A1;
+    public const ushort TrainRequest = 0x28A2;
+    public const ushort TrainReply = 0x28A3;
+    public const ushort CancelTrainRequest = 0x28A4;
+    public const ushort CancelTrainReply = 0x28A5;
+    public const ushort DealArmyRequest = 0x28AC;
+    public const ushort DealArmyReply = 0x28AD;
+
     public const ushort AllItemNotice = 0x2780;
     public const ushort ItemUseRequest = 0x2781;
     public const ushort ItemUseReply = 0x2782;
@@ -1931,6 +1978,338 @@ public static class Protocol
     }
 
 
+    public static byte[] BuildMailListRequest(IReadOnlyList<ulong> mailIds)
+    {
+        if (mailIds is null || mailIds.Count == 0 || mailIds.Any(id => id == 0))
+            throw new ArgumentException("At least one nonzero mail id is required.", nameof(mailIds));
+
+        const string message = "MsgCL2GSMailListRequest";
+        var packedIds = Concat(mailIds.Distinct().Select(EncVarint).ToArray());
+        return Pack(MailListRequest, FBytes(LayoutField(message, "Id", 1), packedIds));
+    }
+
+    public static IReadOnlyList<ulong> ParseMailIdListNotice(byte[] body)
+    {
+        const string message = "MsgGS2CLMailIDListNotice";
+        var idField = LayoutField(message, "Id", 1);
+        var ids = new List<ulong>();
+        foreach (var field in Parse(body).Where(field => field.Number == idField))
+        {
+            // The server packs the repeated ids into one length-delimited field;
+            // a plain varint per id is still accepted.
+            if (field.IsVarint)
+            {
+                ids.Add(field.Varint);
+                continue;
+            }
+
+            if (!field.IsBytes)
+                continue;
+            var position = 0;
+            while (position < field.Data.Length)
+            {
+                var (value, next) = DecVarint(field.Data, position);
+                ids.Add(value);
+                position = next;
+            }
+        }
+
+        return ids.Where(id => id != 0).Distinct().ToArray();
+    }
+
+    /// <summary>
+    /// Decode a <c>MsgGS2CLMailNewNotice</c> (0x2787) and return the id of the
+    /// mail it announces, or 0 when the notice carries none.
+    /// </summary>
+    public static ulong ParseMailNewNoticeId(byte[] body)
+    {
+        var mailBytes = GetBytes(Parse(body), LayoutField("MsgGS2CLMailNewNotice", "Mail", 1));
+        if (mailBytes is null)
+            return 0;
+        return GetVarint(Parse(mailBytes), LayoutField("MailInfo", "Id", 1));
+    }
+
+    public static MailListReply ParseMailListReply(byte[] body)
+    {
+        const string message = "MsgGS2CLMailListReply";
+        var fields = Parse(body);
+        var mails = new List<AutoMailEntry>();
+        var mailField = LayoutField(message, "Mail", 1);
+        foreach (var field in fields)
+        {
+            if (field.Number != mailField || !field.IsBytes)
+                continue;
+
+            var mail = Parse(field.Data);
+            var mailId = GetVarint(mail, LayoutField("MailInfo", "Id", 1));
+            if (mailId == 0)
+                continue;
+
+            var readFlag = CheckedUInt32(GetVarint(mail, LayoutField("MailInfo", "ReadFlag", 10)));
+            var hasAttachments = false;
+            var hasUnclaimedAttachments = false;
+            if (GetBytes(mail, LayoutField("MailInfo", "Ress", 8)) is { } mailResBytes)
+            {
+                var mailRes = Parse(mailResBytes);
+                hasUnclaimedAttachments = GetVarint(mailRes, LayoutField("MailRes", "IsGet", 1)) == 0;
+                if (GetBytes(mailRes, LayoutField("MailRes", "Ress", 2)) is { } setBytes)
+                {
+                    var resourceSet = Parse(setBytes);
+                    var resourceField = LayoutField("ResourceSet", "Res", 1);
+                    hasAttachments = resourceSet.Any(entry => entry.Number == resourceField && entry.IsBytes);
+                }
+            }
+
+            mails.Add(new AutoMailEntry(mailId, readFlag, hasAttachments,
+                hasAttachments && hasUnclaimedAttachments));
+        }
+
+        return new MailListReply(
+            CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", 99))), mails);
+    }
+
+    public static MailOperatorResult ParseMailOperatorReply(byte[] body)
+    {
+        const string message = "MsgGS2CLMailOperatorReply";
+        return new MailOperatorResult(
+            CheckedInt32(GetVarint(Parse(body), LayoutField(message, "ErrorCode", 99))));
+    }
+
+    public static byte[] BuildMailOperatorRequest(
+        IReadOnlyList<ulong> mailIds,
+        MailOperatorAction action = MailOperatorAction.Read)
+    {
+        if (mailIds is null || mailIds.Count == 0 || mailIds.Any(id => id == 0))
+            throw new ArgumentException("At least one nonzero mail id is required.", nameof(mailIds));
+        if (action is not MailOperatorAction.Read and not MailOperatorAction.Collect and not MailOperatorAction.Extract)
+            throw new ArgumentOutOfRangeException(nameof(action));
+
+        const string message = "MsgCL2GSMailOperatorRequest";
+        var parts = mailIds.Distinct()
+            .Select(id => FVarint(LayoutField(message, "Id", 1), id))
+            .ToList();
+        parts.Add(FVarint(LayoutField(message, "ReadFlag", 2), (uint)action));
+        return Pack(MailOperatorRequest, Concat(parts.ToArray()));
+    }
+
+    public static byte[] BuildTaskInfoRequest() => Pack(TaskInfoRequest);
+
+    public static byte[] BuildTaskBatchMainTaskAwardRequest() => Pack(TaskBatchMainTaskAwardRequest);
+
+    public static byte[] BuildTaskChapterAwardRequest() => Pack(TaskChapterAwardRequest);
+
+    /// <summary>Type 1 is the normal free search, type 2 the advanced one.</summary>
+    public static byte[] BuildHeroRecruitRequest(uint type) =>
+        Pack(HeroRecruitRequest, FVarint(LayoutField("MsgCL2GSRecruitRequest", "Type", 1), type));
+
+    public static byte[] BuildAdvanceRecruitRewardInfoRequest() => Pack(AdvanceRecruitRewardInfoRequest);
+
+    /// <summary>Upgrades one skill of a hero with that hero's named fragment (HeroId 1, SkillId 2).</summary>
+    public static byte[] BuildUpgradeSkillRequest(ulong heroId, ulong skillId) =>
+        Pack(UpgradeSkillRequest, Concat(FVarint(1, heroId), FVarint(2, skillId)));
+
+    /// <summary>
+    /// Raises a hero's star: repeated stack messages {ItemId 1, Count 2} in field 1 and the HeroId in field 2.
+    /// </summary>
+    public static byte[] BuildUpgradeStarRequest(ulong heroId, IReadOnlyList<(uint ItemId, uint Count)> items)
+    {
+        var parts = new List<byte[]>();
+        foreach (var (itemId, count) in items)
+            parts.Add(FMsg(1, FVarint(1, itemId), FVarint(2, count)));
+        parts.Add(FVarint(2, heroId));
+        return Pack(UpgradeStarRequest, Concat(parts.ToArray()));
+    }
+
+    /// <summary>Collects the reward of a completed Radar Station quest.</summary>
+    public static byte[] BuildRadarRewardRequest(ulong radarId) =>
+        Pack(RadarRewardRequest, FVarint(LayoutField("MsgCL2GSRadarRewardRequest", "RadarId", 1), radarId));
+
+    /// <summary>Accepts an available Radar Station quest.</summary>
+    public static byte[] BuildRadarAcceptRequest(ulong radarId) =>
+        Pack(RadarAcceptRequest, FVarint(LayoutField("MsgCL2GSRadarAcceptRequest", "RadarId", 1), radarId));
+
+    public static byte[] BuildTaskBranchTaskAwardRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskBranchTaskAwardRequest,
+            FVarint(LayoutField("MsgCL2GSTaskBranchTaskAwardRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildTaskDailyTaskAwardRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskDailyTaskAwardRequest,
+            FVarint(LayoutField("MsgCL2GSTaskDailyTaskAwardRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildTaskBatchDailyAwardRequest(IReadOnlyList<uint> taskIds)
+    {
+        if (taskIds is null || taskIds.Count == 0 || taskIds.Any(id => id == 0))
+            throw new ArgumentException("At least one nonzero task id is required.", nameof(taskIds));
+        const string message = "MsgCL2GSTaskBatchDailyAwardRequest";
+        return Pack(TaskBatchDailyAwardRequest, Concat(taskIds
+            .Distinct()
+            .Select(id => FVarint(LayoutField(message, "TaskIds", 1), id))
+            .ToArray()));
+    }
+
+    public static byte[] BuildMistRequest() => Pack(MistRequest);
+
+    public static byte[] BuildTaskCityCostRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskCityCostRequest,
+            FVarint(LayoutField("MsgCL2GSTaskCityCostRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildTaskCityTaskAwardRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskCityTaskAwardRequest,
+            FVarint(LayoutField("MsgCL2GSTaskCityTaskAwardRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildChessBoardClearZoneRequest(uint zoneId)
+    {
+        if (zoneId == 0)
+            throw new ArgumentOutOfRangeException(nameof(zoneId));
+        return Pack(ChessBoardClearZoneRequest,
+            FVarint(LayoutField("MsgCL2GSNewbieChessBoardClearZoneRequest", "ZoneId", 1), zoneId));
+    }
+
+    public static byte[] BuildChessBoardClaimBoxRewardRequest(uint boxId)
+    {
+        if (boxId == 0)
+            throw new ArgumentOutOfRangeException(nameof(boxId));
+        return Pack(ChessBoardClaimBoxRewardRequest,
+            FVarint(LayoutField("MsgCL2GSNewbieChessBoardClaimBoxRewardRequest", "BoxId", 1), boxId));
+    }
+
+    /// <summary>Repair a ruined shelter building (the wrench icon).</summary>
+    public static byte[] BuildRebuildingRequest(ulong buildingId)
+    {
+        if (buildingId == 0)
+            throw new ArgumentOutOfRangeException(nameof(buildingId));
+        return Pack(RebuildingRequest,
+            FVarint(LayoutField("MsgCL2GSRebuildingRequest", "BuildingId", 1), buildingId));
+    }
+
+    public static byte[] BuildAllRebuildingRequest() => Pack(AllRebuildingRequest);
+
+    /// <summary>Activate a building whose status is waiting for activation.</summary>
+    public static byte[] BuildCityActivateBuildingRequest(ulong buildingId)
+    {
+        if (buildingId == 0)
+            throw new ArgumentOutOfRangeException(nameof(buildingId));
+        return Pack(CityActivateBuildingRequest,
+            FVarint(LayoutField("MsgCL2GSCityActivateBuildingRequest", "BuildingId", 1), buildingId));
+    }
+
+    public static byte[] BuildChessBoardFinishFuncRequest(uint cellId, uint functionId)
+    {
+        if (cellId == 0)
+            throw new ArgumentOutOfRangeException(nameof(cellId));
+        if (functionId == 0)
+            throw new ArgumentOutOfRangeException(nameof(functionId));
+        const string message = "MsgCL2GSNewbieChessBoardFinishFuncRequest";
+        return Pack(ChessBoardFinishFuncRequest, Concat(
+            FVarint(LayoutField(message, "CellId", 1), cellId),
+            FVarint(LayoutField(message, "FuncId", 2), functionId)));
+    }
+
+    public static byte[] BuildNewbieKsBattleStageInfoRequest() => Pack(NewbieKsBattleStageInfoRequest);
+
+    /// <summary>
+    /// Report a won KS battle stage. The battle itself runs on the client, so
+    /// this is only sent after a victory; the formation maps position to hero id.
+    /// </summary>
+    public static byte[] BuildNewbieKsBattleFightStageRequest(uint stageId, IReadOnlyDictionary<uint, uint> formation)
+    {
+        if (stageId == 0)
+            throw new ArgumentOutOfRangeException(nameof(stageId));
+        if (formation is null || formation.Count == 0)
+            throw new ArgumentException("At least one hero is required.", nameof(formation));
+        const string message = "MsgCL2GSNewbieKsBattleFightStageRequest";
+        var armyArray = LayoutField("NewbieKsBattleChallengeFormation", "ArmyArray", 1);
+        var entries = formation
+            .OrderBy(pair => pair.Key)
+            .Select(pair => FMsg(armyArray, FVarint(1, pair.Key), FVarint(2, pair.Value)))
+            .ToArray();
+        return Pack(NewbieKsBattleFightStageRequest, Concat(
+            FVarint(LayoutField(message, "StageId", 1), stageId),
+            FMsg(LayoutField(message, "ChallengeFormation", 2), entries)));
+    }
+
+    /// <summary>Report a city task done by a client-side action (ruin clearing) as successful.</summary>
+    public static byte[] BuildTaskClientActionCompleteRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        const string message = "MsgCL2GSTaskClientActionCompleteRequest";
+        return Pack(TaskClientActionCompleteRequest, Concat(
+            FVarint(LayoutField(message, "TaskType", 1),
+                LayoutEnumUInt("Protomsg.TaskType", "KTaskTypeCity", 8)),
+            FVarint(LayoutField(message, "TaskId", 2), taskId),
+            FVarint(LayoutField(message, "Result", 3),
+                LayoutEnumUInt("Protomsg.ClientActionResultType", "KClientActionResultSuccess", 1))));
+    }
+
+    public static byte[] BuildMistOpenBuildingRequest(ulong entityId)
+    {
+        if (entityId == 0)
+            throw new ArgumentOutOfRangeException(nameof(entityId));
+        return Pack(MistOpenBuildingRequest,
+            FVarint(LayoutField("MsgCL2GSMistOpenBuildingMistRequest", "EntityId", 1), entityId));
+    }
+
+    public static byte[] BuildMistBatchOpenBuildingRequest(IReadOnlyList<ulong> entityIds)
+    {
+        if (entityIds is null || entityIds.Count == 0 || entityIds.Any(id => id == 0))
+            throw new ArgumentException("At least one nonzero entity id is required.", nameof(entityIds));
+        const string message = "MsgCL2GSMistBatchOpenBuildingMistRequest";
+        return Pack(MistBatchOpenBuildingRequest, Concat(entityIds
+            .Distinct()
+            .Select(id => FVarint(LayoutField(message, "EntityIds", 1), id))
+            .ToArray()));
+    }
+
+    public static byte[] BuildNewbieKsTownFullUpgradeFurnitureRequest(
+        ulong buildingId, IReadOnlyList<ulong> furnitureIds)
+    {
+        if (buildingId == 0)
+            throw new ArgumentOutOfRangeException(nameof(buildingId));
+        if (furnitureIds is null || furnitureIds.Any(id => id == 0))
+            throw new ArgumentException("Furniture ids must be nonzero.", nameof(furnitureIds));
+
+        const string message = "MsgCL2GSNewbieKsTownFullUpgradeAllBuildingFurnitureRequest";
+        var parts = new List<byte[]>
+        {
+            FVarint(LayoutField(message, "BuildingId", 1), buildingId)
+        };
+        parts.AddRange(furnitureIds.Distinct()
+            .Select(id => FVarint(LayoutField(message, "FurnitureIds", 2), id)));
+        return Pack(NewbieKsTownFullUpgradeFurnitureRequest, Concat(parts.ToArray()));
+    }
+
+    /// <summary>KMsgCl2GsnoviceRecordRequest (0x2C96) {f1 = GuideId}.</summary>
+    public static byte[] BuildNoviceRecord(ulong guideId = 10112001) =>
+        Pack(NoviceRecord,
+            FVarint(LayoutField("MsgCL2GSNoviceRecordRequest", "GuideId", 1), guideId));
+
+    /// <summary>KMsgCl2GsnoviceRecordStepRequest (0x2C99): records one novice_guide_step id.</summary>
+    public static byte[] BuildNoviceRecordStep(uint stepId)
+    {
+        if (stepId == 0)
+            throw new ArgumentOutOfRangeException(nameof(stepId));
+        return Pack(NoviceRecordStep,
+            FVarint(LayoutField("MsgCL2GSNoviceRecordStepRequest", "StepId", 1), stepId));
+    }
+
+
     public static byte[] BuildGuildAssistListRequest() => Pack(GuildAssistListRequest);
 
     public static byte[] BuildGuildBaseInfoRequest() => Pack(GuildBaseInfoRequest);
@@ -2405,6 +2784,34 @@ public static class Protocol
 
         return troops.Select(pair => new TroopRecord { Id = pair.Key, Count = pair.Value }).ToList();
     }
+
+    public static TrainWorkRecord? ParseUpdateTrainNotice(byte[] body)
+    {
+        var workBytes = GetBytes(Parse(body), LayoutField("MsgGS2CLUpdateTrainNotice", "Work", 1));
+        if (workBytes is null)
+            return null;
+
+        var fields = Parse(workBytes);
+        return new TrainWorkRecord(
+            CheckedUInt32(GetVarint(fields, LayoutField("TrainWorkInfo", "ArmyId", 1))),
+            GetVarint(fields, LayoutField("TrainWorkInfo", "Count", 2)),
+            CheckedInt64(GetVarint(fields, LayoutField("TrainWorkInfo", "StartTime", 3))),
+            CheckedInt64(GetVarint(fields, LayoutField("TrainWorkInfo", "EndTime", 4))),
+            CheckedInt32(GetVarint(fields, LayoutField("TrainWorkInfo", "WorkStatus", 5))),
+            CheckedUInt32(GetVarint(fields, LayoutField("TrainWorkInfo", "OldArmyId", 6))),
+            CheckedUInt32(GetVarint(fields, LayoutField("TrainWorkInfo", "BarrackId", 7))),
+            CheckedInt64(GetVarint(fields, LayoutField("TrainWorkInfo", "WorkTimeLength", 8))));
+    }
+
+    public static int ParseTrainReply(byte[] body) =>
+        CheckedInt32(GetVarint(Parse(body), LayoutField("MsgGS2CLTrainReply", "ErrorCode", 99)));
+
+    public static int ParseErrorCode(byte[] body, string message) =>
+        CheckedInt32(GetVarint(Parse(body), LayoutField(message, "ErrorCode", 99)));
+
+    public static int ParseDealArmyReply(byte[] body) =>
+        CheckedInt32(GetVarint(Parse(body), LayoutField("MsgGS2CLDealArmyReply", "ErrorCode", 99)));
+
 
     /// <summary>
     /// Decode <c>MsgGS2CLCarportVehicleBaseNotice</c> (0x3254): the owned
@@ -3187,6 +3594,811 @@ public static class Protocol
             CheckedUInt32(GetVarint(fields, LayoutField(message, "CurActiveSkill", 6))),
             unchecked((long)GetVarint(fields, LayoutField(message, "SkillEndTime", 7))));
     }
+
+    public static IReadOnlyList<ulong> ParseMailIdListNotice(byte[] body)
+    {
+        const string message = "MsgGS2CLMailIDListNotice";
+        var idField = LayoutField(message, "Id", 1);
+        var ids = new List<ulong>();
+        foreach (var field in Parse(body).Where(field => field.Number == idField))
+        {
+            // The server packs the repeated ids into one length-delimited field;
+            // a plain varint per id is still accepted.
+            if (field.IsVarint)
+            {
+                ids.Add(field.Varint);
+                continue;
+            }
+
+            if (!field.IsBytes)
+                continue;
+            var position = 0;
+            while (position < field.Data.Length)
+            {
+                var (value, next) = DecVarint(field.Data, position);
+                ids.Add(value);
+                position = next;
+            }
+        }
+
+        return ids.Where(id => id != 0).Distinct().ToArray();
+    }
+
+    /// <summary>
+    /// Decode a <c>MsgGS2CLMailNewNotice</c> (0x2787) and return the id of the
+    /// mail it announces, or 0 when the notice carries none.
+    /// </summary>
+    public static ulong ParseMailNewNoticeId(byte[] body)
+    {
+        var mailBytes = GetBytes(Parse(body), LayoutField("MsgGS2CLMailNewNotice", "Mail", 1));
+        if (mailBytes is null)
+            return 0;
+        return GetVarint(Parse(mailBytes), LayoutField("MailInfo", "Id", 1));
+    }
+
+    public static MailListReply ParseMailListReply(byte[] body)
+    {
+        const string message = "MsgGS2CLMailListReply";
+        var fields = Parse(body);
+        var mails = new List<AutoMailEntry>();
+        var mailField = LayoutField(message, "Mail", 1);
+        foreach (var field in fields)
+        {
+            if (field.Number != mailField || !field.IsBytes)
+                continue;
+
+            var mail = Parse(field.Data);
+            var mailId = GetVarint(mail, LayoutField("MailInfo", "Id", 1));
+            if (mailId == 0)
+                continue;
+
+            var readFlag = CheckedUInt32(GetVarint(mail, LayoutField("MailInfo", "ReadFlag", 10)));
+            var hasAttachments = false;
+            var hasUnclaimedAttachments = false;
+            if (GetBytes(mail, LayoutField("MailInfo", "Ress", 8)) is { } mailResBytes)
+            {
+                var mailRes = Parse(mailResBytes);
+                hasUnclaimedAttachments = GetVarint(mailRes, LayoutField("MailRes", "IsGet", 1)) == 0;
+                if (GetBytes(mailRes, LayoutField("MailRes", "Ress", 2)) is { } setBytes)
+                {
+                    var resourceSet = Parse(setBytes);
+                    var resourceField = LayoutField("ResourceSet", "Res", 1);
+                    hasAttachments = resourceSet.Any(entry => entry.Number == resourceField && entry.IsBytes);
+                }
+            }
+
+            mails.Add(new AutoMailEntry(mailId, readFlag, hasAttachments,
+                hasAttachments && hasUnclaimedAttachments));
+        }
+
+        return new MailListReply(
+            CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", 99))), mails);
+    }
+
+    public static MailOperatorResult ParseMailOperatorReply(byte[] body)
+    {
+        const string message = "MsgGS2CLMailOperatorReply";
+        return new MailOperatorResult(
+            CheckedInt32(GetVarint(Parse(body), LayoutField(message, "ErrorCode", 99))));
+    }
+
+    public static byte[] BuildMailOperatorRequest(
+        IReadOnlyList<ulong> mailIds,
+        MailOperatorAction action = MailOperatorAction.Read)
+    {
+        if (mailIds is null || mailIds.Count == 0 || mailIds.Any(id => id == 0))
+            throw new ArgumentException("At least one nonzero mail id is required.", nameof(mailIds));
+        if (action is not MailOperatorAction.Read and not MailOperatorAction.Collect and not MailOperatorAction.Extract)
+            throw new ArgumentOutOfRangeException(nameof(action));
+
+        const string message = "MsgCL2GSMailOperatorRequest";
+        var parts = mailIds.Distinct()
+            .Select(id => FVarint(LayoutField(message, "Id", 1), id))
+            .ToList();
+        parts.Add(FVarint(LayoutField(message, "ReadFlag", 2), (uint)action));
+        return Pack(MailOperatorRequest, Concat(parts.ToArray()));
+    }
+
+    public static byte[] BuildTaskInfoRequest() => Pack(TaskInfoRequest);
+
+    public static byte[] BuildTaskBatchMainTaskAwardRequest() => Pack(TaskBatchMainTaskAwardRequest);
+
+    public static byte[] BuildTaskChapterAwardRequest() => Pack(TaskChapterAwardRequest);
+
+    /// <summary>Type 1 is the normal free search, type 2 the advanced one.</summary>
+    public static byte[] BuildHeroRecruitRequest(uint type) =>
+        Pack(HeroRecruitRequest, FVarint(LayoutField("MsgCL2GSRecruitRequest", "Type", 1), type));
+
+    public static byte[] BuildAdvanceRecruitRewardInfoRequest() => Pack(AdvanceRecruitRewardInfoRequest);
+
+    /// <summary>Upgrades one skill of a hero with that hero's named fragment (HeroId 1, SkillId 2).</summary>
+    public static byte[] BuildUpgradeSkillRequest(ulong heroId, ulong skillId) =>
+        Pack(UpgradeSkillRequest, Concat(FVarint(1, heroId), FVarint(2, skillId)));
+
+    /// <summary>
+    /// Raises a hero's star: repeated stack messages {ItemId 1, Count 2} in field 1 and the HeroId in field 2.
+    /// </summary>
+    public static byte[] BuildUpgradeStarRequest(ulong heroId, IReadOnlyList<(uint ItemId, uint Count)> items)
+    {
+        var parts = new List<byte[]>();
+        foreach (var (itemId, count) in items)
+            parts.Add(FMsg(1, FVarint(1, itemId), FVarint(2, count)));
+        parts.Add(FVarint(2, heroId));
+        return Pack(UpgradeStarRequest, Concat(parts.ToArray()));
+    }
+
+    /// <summary>Collects the reward of a completed Radar Station quest.</summary>
+    public static byte[] BuildRadarRewardRequest(ulong radarId) =>
+        Pack(RadarRewardRequest, FVarint(LayoutField("MsgCL2GSRadarRewardRequest", "RadarId", 1), radarId));
+
+    /// <summary>Accepts an available Radar Station quest.</summary>
+    public static byte[] BuildRadarAcceptRequest(ulong radarId) =>
+        Pack(RadarAcceptRequest, FVarint(LayoutField("MsgCL2GSRadarAcceptRequest", "RadarId", 1), radarId));
+
+    public static byte[] BuildTaskBranchTaskAwardRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskBranchTaskAwardRequest,
+            FVarint(LayoutField("MsgCL2GSTaskBranchTaskAwardRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildTaskDailyTaskAwardRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskDailyTaskAwardRequest,
+            FVarint(LayoutField("MsgCL2GSTaskDailyTaskAwardRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildTaskBatchDailyAwardRequest(IReadOnlyList<uint> taskIds)
+    {
+        if (taskIds is null || taskIds.Count == 0 || taskIds.Any(id => id == 0))
+            throw new ArgumentException("At least one nonzero task id is required.", nameof(taskIds));
+        const string message = "MsgCL2GSTaskBatchDailyAwardRequest";
+        return Pack(TaskBatchDailyAwardRequest, Concat(taskIds
+            .Distinct()
+            .Select(id => FVarint(LayoutField(message, "TaskIds", 1), id))
+            .ToArray()));
+    }
+
+    public static byte[] BuildMistRequest() => Pack(MistRequest);
+
+    public static byte[] BuildTaskCityCostRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskCityCostRequest,
+            FVarint(LayoutField("MsgCL2GSTaskCityCostRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildTaskCityTaskAwardRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        return Pack(TaskCityTaskAwardRequest,
+            FVarint(LayoutField("MsgCL2GSTaskCityTaskAwardRequest", "TaskId", 1), taskId));
+    }
+
+    public static byte[] BuildChessBoardClearZoneRequest(uint zoneId)
+    {
+        if (zoneId == 0)
+            throw new ArgumentOutOfRangeException(nameof(zoneId));
+        return Pack(ChessBoardClearZoneRequest,
+            FVarint(LayoutField("MsgCL2GSNewbieChessBoardClearZoneRequest", "ZoneId", 1), zoneId));
+    }
+
+    public static byte[] BuildChessBoardClaimBoxRewardRequest(uint boxId)
+    {
+        if (boxId == 0)
+            throw new ArgumentOutOfRangeException(nameof(boxId));
+        return Pack(ChessBoardClaimBoxRewardRequest,
+            FVarint(LayoutField("MsgCL2GSNewbieChessBoardClaimBoxRewardRequest", "BoxId", 1), boxId));
+    }
+
+    /// <summary>Repair a ruined shelter building (the wrench icon).</summary>
+    public static byte[] BuildRebuildingRequest(ulong buildingId)
+    {
+        if (buildingId == 0)
+            throw new ArgumentOutOfRangeException(nameof(buildingId));
+        return Pack(RebuildingRequest,
+            FVarint(LayoutField("MsgCL2GSRebuildingRequest", "BuildingId", 1), buildingId));
+    }
+
+    public static byte[] BuildAllRebuildingRequest() => Pack(AllRebuildingRequest);
+
+    /// <summary>Activate a building whose status is waiting for activation.</summary>
+    public static byte[] BuildCityActivateBuildingRequest(ulong buildingId)
+    {
+        if (buildingId == 0)
+            throw new ArgumentOutOfRangeException(nameof(buildingId));
+        return Pack(CityActivateBuildingRequest,
+            FVarint(LayoutField("MsgCL2GSCityActivateBuildingRequest", "BuildingId", 1), buildingId));
+    }
+
+    public static byte[] BuildChessBoardFinishFuncRequest(uint cellId, uint functionId)
+    {
+        if (cellId == 0)
+            throw new ArgumentOutOfRangeException(nameof(cellId));
+        if (functionId == 0)
+            throw new ArgumentOutOfRangeException(nameof(functionId));
+        const string message = "MsgCL2GSNewbieChessBoardFinishFuncRequest";
+        return Pack(ChessBoardFinishFuncRequest, Concat(
+            FVarint(LayoutField(message, "CellId", 1), cellId),
+            FVarint(LayoutField(message, "FuncId", 2), functionId)));
+    }
+
+    public static byte[] BuildNewbieKsBattleStageInfoRequest() => Pack(NewbieKsBattleStageInfoRequest);
+
+    /// <summary>
+    /// Report a won KS battle stage. The battle itself runs on the client, so
+    /// this is only sent after a victory; the formation maps position to hero id.
+    /// </summary>
+    public static byte[] BuildNewbieKsBattleFightStageRequest(uint stageId, IReadOnlyDictionary<uint, uint> formation)
+    {
+        if (stageId == 0)
+            throw new ArgumentOutOfRangeException(nameof(stageId));
+        if (formation is null || formation.Count == 0)
+            throw new ArgumentException("At least one hero is required.", nameof(formation));
+        const string message = "MsgCL2GSNewbieKsBattleFightStageRequest";
+        var armyArray = LayoutField("NewbieKsBattleChallengeFormation", "ArmyArray", 1);
+        var entries = formation
+            .OrderBy(pair => pair.Key)
+            .Select(pair => FMsg(armyArray, FVarint(1, pair.Key), FVarint(2, pair.Value)))
+            .ToArray();
+        return Pack(NewbieKsBattleFightStageRequest, Concat(
+            FVarint(LayoutField(message, "StageId", 1), stageId),
+            FMsg(LayoutField(message, "ChallengeFormation", 2), entries)));
+    }
+
+    /// <summary>Report a city task done by a client-side action (ruin clearing) as successful.</summary>
+    public static byte[] BuildTaskClientActionCompleteRequest(uint taskId)
+    {
+        if (taskId == 0)
+            throw new ArgumentOutOfRangeException(nameof(taskId));
+        const string message = "MsgCL2GSTaskClientActionCompleteRequest";
+        return Pack(TaskClientActionCompleteRequest, Concat(
+            FVarint(LayoutField(message, "TaskType", 1),
+                LayoutEnumUInt("Protomsg.TaskType", "KTaskTypeCity", 8)),
+            FVarint(LayoutField(message, "TaskId", 2), taskId),
+            FVarint(LayoutField(message, "Result", 3),
+                LayoutEnumUInt("Protomsg.ClientActionResultType", "KClientActionResultSuccess", 1))));
+    }
+
+    public static byte[] BuildMistOpenBuildingRequest(ulong entityId)
+    {
+        if (entityId == 0)
+            throw new ArgumentOutOfRangeException(nameof(entityId));
+        return Pack(MistOpenBuildingRequest,
+            FVarint(LayoutField("MsgCL2GSMistOpenBuildingMistRequest", "EntityId", 1), entityId));
+    }
+
+    public static byte[] BuildMistBatchOpenBuildingRequest(IReadOnlyList<ulong> entityIds)
+    {
+        if (entityIds is null || entityIds.Count == 0 || entityIds.Any(id => id == 0))
+            throw new ArgumentException("At least one nonzero entity id is required.", nameof(entityIds));
+        const string message = "MsgCL2GSMistBatchOpenBuildingMistRequest";
+        return Pack(MistBatchOpenBuildingRequest, Concat(entityIds
+            .Distinct()
+            .Select(id => FVarint(LayoutField(message, "EntityIds", 1), id))
+            .ToArray()));
+    }
+
+    public static byte[] BuildNewbieKsTownFullUpgradeFurnitureRequest(
+        ulong buildingId, IReadOnlyList<ulong> furnitureIds)
+    {
+        if (buildingId == 0)
+            throw new ArgumentOutOfRangeException(nameof(buildingId));
+        if (furnitureIds is null || furnitureIds.Any(id => id == 0))
+            throw new ArgumentException("Furniture ids must be nonzero.", nameof(furnitureIds));
+
+        const string message = "MsgCL2GSNewbieKsTownFullUpgradeAllBuildingFurnitureRequest";
+        var parts = new List<byte[]>
+        {
+            FVarint(LayoutField(message, "BuildingId", 1), buildingId)
+        };
+        parts.AddRange(furnitureIds.Distinct()
+            .Select(id => FVarint(LayoutField(message, "FurnitureIds", 2), id)));
+        return Pack(NewbieKsTownFullUpgradeFurnitureRequest, Concat(parts.ToArray()));
+    }
+
+    /// <summary>KMsgCl2GsnoviceRecordRequest (0x2C96) {f1 = GuideId}.</summary>
+    public static byte[] BuildNoviceRecord(ulong guideId = 10112001) =>
+        Pack(NoviceRecord,
+            FVarint(LayoutField("MsgCL2GSNoviceRecordRequest", "GuideId", 1), guideId));
+
+    /// <summary>KMsgCl2GsnoviceRecordStepRequest (0x2C99): records one novice_guide_step id.</summary>
+    public static byte[] BuildNoviceRecordStep(uint stepId)
+    {
+        if (stepId == 0)
+            throw new ArgumentOutOfRangeException(nameof(stepId));
+        return Pack(NoviceRecordStep,
+            FVarint(LayoutField("MsgCL2GSNoviceRecordStepRequest", "StepId", 1), stepId));
+    }
+
+    public static byte[] BuildGuildAssistListRequest() => Pack(GuildAssistListRequest);
+
+    public static byte[] BuildGuildBaseInfoRequest() => Pack(GuildBaseInfoRequest);
+
+    public static byte[] BuildEatChickenPairingInfoRequest() => Pack(EatChickenPairingInfoRequest);
+
+    public static byte[] BuildEatChickenIntoInstanceRequest(ulong regionId) =>
+        Pack(EatChickenIntoInstanceRequest, FVarint(LayoutField("MsgCL2GSIntoEatChickenInstanceRequest", "RegionId", 1), regionId));
+
+    /// <summary>
+    /// One Bounty turntable draw. MsgCL2GSActivityChickenTurntableRequest carries
+    /// ActivityId(1) and Count(2), where Count is the number of spins (1..5).
+    /// </summary>
+    public static byte[] BuildChickenTurntableRequest(uint activityId, uint count)
+    {
+        if (activityId == 0)
+            throw new ArgumentException("Bounty turntable needs its activity id.", nameof(activityId));
+        if (count < BountyMinSpinsPerRequest || count > BountyMaxSpinsPerRequest)
+            throw new ArgumentException(
+                $"Bounty turntable takes {BountyMinSpinsPerRequest} to {BountyMaxSpinsPerRequest} spins per request.", nameof(count));
+        const string message = "MsgCL2GSActivityChickenTurntableRequest";
+        var body = Concat(
+            FVarint(LayoutField(message, "ActivityId", 1), activityId),
+            FVarint(LayoutField(message, "Count", 2), count));
+        return Pack(ChickenTurntableRequest, body);
+    }
+
+    /// <summary>
+    /// Register the one-troop Bounty formation the automated client uses.
+    /// The game accepts a single hero and a single troop as long as the
+    /// formation passes its power check; the two hero slots are not mandatory.
+    /// </summary>
+    public static byte[] BuildEatChickenPairingRegister(EatChickenArmy army)
+    {
+        if (army.HeroId == 0)
+            throw new ArgumentException("Bounty formation needs a hero.", nameof(army));
+        if (army.TroopId == 0 || army.TroopCount == 0)
+            throw new ArgumentException("Bounty formation needs at least one troop.", nameof(army));
+
+        var troops = FMsg(LayoutField("ArmyData", "InitTroops", 3), Concat(
+            FVarint(LayoutField("TroopData", "TroopId", 1), army.TroopId),
+            FVarint(LayoutField("TroopData", "TroopUints", 2), army.TroopCount)));
+        var currentTroops = FMsg(LayoutField("ArmyData", "CurrentTroops", 8), Concat(
+            FVarint(LayoutField("TroopData", "TroopId", 1), army.TroopId),
+            FVarint(LayoutField("TroopData", "TroopUints", 2), army.TroopCount)));
+        var armyData = Concat(
+            FVarint(LayoutField("ArmyData", "Hero1", 1), army.HeroId),
+            troops,
+            FVarint(LayoutField("ArmyData", "Hero1Level", 4), army.HeroLevel),
+            FVarint(LayoutField("ArmyData", "Hero1IsAwaken", 5), army.HeroAwakened ? 1UL : 0UL),
+            currentTroops);
+        return Pack(EatChickenPairingRegisterRequest,
+            FMsg(LayoutField("MsgCL2GSEatChickenPairingRegisterRequest", "ArmyArray", 1), armyData));
+    }
+
+    /// <summary>Builds the normal, non-premium Guild Assist help request.</summary>
+    public static byte[] BuildGuildAssistHelpOther() => Pack(GuildAssistHelpOtherRequest,
+        FVarint(LayoutField("MsgCL2GSGuildAssistHelpOtherRequest", "IsAutoAssist", 1), 0));
+
+    /// <summary>Claim one alliance gift by its unique id (field 2) within one gift type (field 1).</summary>
+    public static byte[] BuildGuildGiftClaimRequest(uint type, ulong uniqueId)
+    {
+        if (uniqueId == 0)
+            throw new ArgumentException("Gift unique id must not be zero.", nameof(uniqueId));
+        return Pack(GuildGiftClaimRequest, Concat(
+            FVarint(LayoutField("MsgCL2GSGuildGiftClaimRequest", "Type", 1), type),
+            FVarint(LayoutField("MsgCL2GSGuildGiftClaimRequest", "UniqueId", 2), uniqueId)));
+    }
+
+    /// <summary>Claim every pending alliance gift of one type (field 1 only).</summary>
+    public static byte[] BuildGuildGiftClaimAllRequest(uint type) =>
+        Pack(GuildGiftClaimAllRequest,
+            FVarint(LayoutField("MsgCL2GSGuildGiftClaimAllRequest", "Type", 1), type));
+
+    /// <summary>Claim the account's accumulated Alliance Fort resources (empty request).</summary>
+    public static byte[] BuildAllianceFortClaimRequest() =>
+        Pack(AllianceFortClaimRequest, []);
+
+    /// <summary>
+    /// Claim a batch of finished activity tasks in one request: activity id
+    /// (field 1), sub-activity id (field 2) and the explicit claimable task
+    /// ids repeated at field 10, exactly like the game's own client sends it.
+    /// </summary>
+    public static byte[] BuildActivityAllTaskRewardRequest(uint activityId, uint subId, IReadOnlyList<uint> taskIds)
+    {
+        if (activityId == 0)
+            throw new ArgumentException("Activity id must not be zero.", nameof(activityId));
+        if (taskIds is null || taskIds.Count == 0)
+            throw new ArgumentException("At least one task id is required.", nameof(taskIds));
+        const string message = "MsgCL2GSActivityAllTaskRewardRequest";
+        var parts = new List<byte[]>
+        {
+            FVarint(LayoutField(message, "ActivityId", 1), activityId),
+            FVarint(LayoutField(message, "SubId", 2), subId)
+        };
+        foreach (var taskId in taskIds)
+            parts.Add(FVarint(LayoutField(message, "TaskId", 10), taskId));
+        return Pack(ActivityAllTaskRewardRequest, Concat(parts.ToArray()));
+    }
+
+    /// <summary>Claim every finished NewMall (shop) task reward of one activity (normal track; free).</summary>
+    public static byte[] BuildNewMallFetchAllTaskRewardRequest(uint activityId)
+    {
+        if (activityId == 0)
+            throw new ArgumentException("Activity id must not be zero.", nameof(activityId));
+        return Pack(NewMallFetchAllTaskRewardRequest,
+            FVarint(LayoutField("MsgCL2GSNewMallFetchAllTaskRewardRequest", "ActivityId", 1), activityId));
+    }
+
+    /// <summary>Claim one NewMall task reward (fallback for per-task claiming).</summary>
+    public static byte[] BuildNewMallFetchTaskRewardRequest(uint activityId, uint taskId)
+    {
+        if (activityId == 0)
+            throw new ArgumentException("Activity id must not be zero.", nameof(activityId));
+        if (taskId == 0)
+            throw new ArgumentException("Task id must not be zero.", nameof(taskId));
+        return Pack(NewMallFetchTaskRewardRequest, Concat(
+            FVarint(LayoutField("MsgCL2GSNewMallFetchTaskRewardRequest", "ActivityId", 1), activityId),
+            FVarint(LayoutField("MsgCL2GSNewMallFetchTaskRewardRequest", "TaskId", 2), taskId)));
+    }
+
+    /// <summary>Ask the server for one alliance technology's level and points (field 1).</summary>
+    public static byte[] BuildGuildTechInfoRequest(uint techId)
+    {
+        if (techId == 0)
+            throw new ArgumentException("Technology id must not be zero.", nameof(techId));
+        return Pack(GuildTechInfoRequest,
+            FVarint(LayoutField("MsgCL2GSGuildTechInfoRequest", "TechId", 1), techId));
+    }
+
+    /// <summary>
+    /// Donate normal chances to one alliance technology: TechId (1), the level
+    /// being donated toward — the technology's current level + 1, exactly like
+    /// the game client sends (2), IsSkill (4, only for skill technologies) and
+    /// how many chances this one request spends (5). IsUseGem (3) is never set:
+    /// normal chances only, never the account's gems.
+    /// </summary>
+    public static byte[] BuildGuildTechDonateRequest(uint techId, uint nextLevel, bool isSkill, uint useNorDonateCnt)
+    {
+        if (techId == 0)
+            throw new ArgumentException("Technology id must not be zero.", nameof(techId));
+        if (nextLevel == 0)
+            throw new ArgumentException("The level being donated toward must not be zero.", nameof(nextLevel));
+        if (useNorDonateCnt == 0)
+            throw new ArgumentException("At least one donation chance is required.", nameof(useNorDonateCnt));
+
+        const string message = "MsgCL2GSGuildTechDonateRequest";
+        var parts = new List<byte[]>
+        {
+            FVarint(LayoutField(message, "TechId", 1), techId),
+            FVarint(LayoutField(message, "Level", 2), nextLevel)
+        };
+        if (isSkill)
+            parts.Add(FVarint(LayoutField(message, "IsSkill", 4), 1));
+        parts.Add(FVarint(LayoutField(message, "UseNorDonateCnt", 5), useNorDonateCnt));
+        return Pack(GuildTechDonateRequest,
+            Concat(parts.ToArray()));
+    }
+
+    /// <summary>
+    /// Use one stack from the bag. MsgCL2GSItemUseRequest carries Id(1),
+    /// Count(2) and the optional target Params(3); a resource stack (food,
+    /// wood, steel, oil) needs no target, the server simply moves the
+    /// resources into the city.
+    /// </summary>
+    public static byte[] BuildItemUseRequest(uint itemId, uint count) =>
+        BuildItemUseRequest(itemId, count, Array.Empty<ulong>());
+
+    /// <summary>
+    /// Use bag items with target parameters (field 3, repeated uint64).
+    /// Hero EXP manuals (Battle Manual items) take the target hero id as the
+    /// single parameter; plain resource stacks send none.
+    /// </summary>
+    public static byte[] BuildItemUseRequest(uint itemId, uint count, IReadOnlyList<ulong> parameters)
+    {
+        if (itemId == 0)
+            throw new ArgumentException("Item id must be a positive number.", nameof(itemId));
+        if (count == 0)
+            throw new ArgumentException("Item count must be a positive number.", nameof(count));
+        var parts = new List<byte[]>
+        {
+            FVarint(LayoutField("MsgCL2GSItemUseRequest", "Id", 1), itemId),
+            FVarint(LayoutField("MsgCL2GSItemUseRequest", "Count", 2), count)
+        };
+        foreach (var parameter in parameters)
+            parts.Add(FVarint(LayoutField("MsgCL2GSItemUseRequest", "Params", 3), parameter));
+        return Pack(ItemUseRequest, Concat(parts.ToArray()));
+    }
+
+    public static byte[] BuildGuildJoinRequest(ulong guildId)
+    {
+        if (guildId == 0)
+            throw new ArgumentException("Alliance ID must be a positive 64-bit integer.", nameof(guildId));
+        return Pack(GuildJoinRequest,
+            FVarint(LayoutField("MsgCL2GSGuildJoinRequest", "GuildId", 1), guildId));
+    }
+
+    public static byte[] BuildGuildQuitRequest() => Pack(GuildQuitRequest);
+
+    public static byte[] BuildGuildRecommendListRequest() => Pack(GuildRecommendListRequest,
+        FVarint(LayoutField("MsgCL2GSRecommendGuildListRequest", "SameLanguage", 2), 1));
+
+    public static byte[] BuildGuildSearchRequest(string tag)
+    {
+        if (string.IsNullOrWhiteSpace(tag))
+            throw new ArgumentException("Alliance TAG must not be empty.", nameof(tag));
+        var criteria = Concat(
+            FVarint(LayoutField("GuildSearchCondition", "RangeType", 1), 1),
+            FBytes(LayoutField("GuildSearchCondition", "Name", 3), tag.Trim()));
+        return Pack(GuildSearchRequest,
+            FMsg(LayoutField("MsgCL2GSGuildSearchRequest", "SearchCondition", 1), criteria));
+    }
+
+    // ------------------------------- parsers --------------------------------
+
+    /// <summary>One HeroInfo record (fields shared by the all-hero and update-hero notices).</summary>
+    private static HeroRecord? ParseHeroRecord(List<PbField> fields)
+    {
+        var id = GetVarint(fields, LayoutField("HeroInfo", "HeroId", 1));
+        if (id == 0)
+            return null;
+        return new HeroRecord
+        {
+            Id = id,
+            Level = GetVarint(fields, LayoutField("HeroInfo", "HeroLv", 2)),
+            Star = GetVarint(fields, LayoutField("HeroInfo", "Star", 3)),
+            Exp = GetVarint(fields, LayoutField("HeroInfo", "Exp", 5)),
+            CreateTime = GetVarint(fields, LayoutField("HeroInfo", "CreateTime", 9)),
+            Awakened = GetVarint(fields, LayoutField("HeroInfo", "IsAwaken", 18)) != 0,
+            SkinId = GetVarint(fields, LayoutField("HeroInfo", "HeroSkinId", 22)),
+            BattlePower = GetVarint(fields, LayoutField("HeroInfo", "HeroBattlePower", 25))
+        };
+    }
+
+    /// <summary>Decode <c>MsgGS2CLAllHeroNotice</c>; returns every owned hero.</summary>
+    public static List<HeroRecord> ParseAllHeroNotice(byte[] body)
+    {
+        var heroes = new List<HeroRecord>();
+        foreach (var outer in Parse(body))
+        {
+            if (outer.Number != LayoutField("MsgGS2CLAllHeroNotice", "Infos", 1) || !outer.IsBytes)
+                continue;
+            try
+            {
+                if (ParseHeroRecord(Parse(outer.Data)) is { } hero)
+                    heroes.Add(hero);
+            }
+            catch (ProtocolError)
+            {
+            }
+        }
+
+        return heroes;
+    }
+
+    /// <summary>Decode <c>MsgGS2CLUpdateHeroNotice</c>: one changed hero (Info = 1).</summary>
+    public static HeroRecord? ParseUpdateHeroNotice(byte[] body)
+    {
+        var fields = Parse(body);
+        if (GetBytes(fields, LayoutField("MsgGS2CLUpdateHeroNotice", "Info", 1)) is not { } heroBytes)
+            return null;
+        try
+        {
+            return ParseHeroRecord(Parse(heroBytes));
+        }
+        catch (ProtocolError)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Decode one hero attribute update; HeroAttributes.Exp is attribute 3.</summary>
+    public static HeroAttributeUpdate? ParseHeroAttrNotice(byte[] body)
+    {
+        var fields = Parse(body);
+        var heroId = GetVarint(fields, LayoutField("MsgGS2CLHeroAttrNotice", "HeroId", 1));
+        var attribute = GetVarint(fields, LayoutField("MsgGS2CLHeroAttrNotice", "Attr", 2));
+        if (heroId == 0 || attribute == 0)
+            return null;
+
+        return new HeroAttributeUpdate(
+            heroId,
+            attribute,
+            GetVarint(fields, LayoutField("MsgGS2CLHeroAttrNotice", "Id", 3)),
+            GetVarint(fields, LayoutField("MsgGS2CLHeroAttrNotice", "Value", 4)));
+    }
+
+    /// <summary>Decode <c>MsgGS2CLAllItemNotice</c>; returns every stackable item.</summary>
+    public static List<ItemRecord> ParseAllItemNotice(byte[] body)
+    {
+        var items = new List<ItemRecord>();
+        foreach (var outer in Parse(body))
+        {
+            if (outer.Number != LayoutField("MsgGS2CLAllItemNotice", "Infos", 1) || !outer.IsBytes)
+                continue;
+            try
+            {
+                var info = Parse(outer.Data);
+                var id = CheckedUInt32(GetVarint(info, LayoutField("ItemInfo", "ItemId", 1)));
+                if (id != 0)
+                    items.Add(new ItemRecord { Id = id, Count = GetVarint(info, LayoutField("ItemInfo", "Count", 2)) });
+            }
+            catch (ProtocolError)
+            {
+            }
+        }
+
+        return items;
+    }
+
+    /// <summary>Decode <c>MsgGS2CLUpdateItemNotice</c>; one changed item stack.</summary>
+    public static ItemRecord? ParseUpdateItemNotice(byte[] body)
+    {
+        if (GetBytes(Parse(body), LayoutField("MsgGS2CLUpdateItemNotice", "Info", 1)) is not { } info)
+            return null;
+        try
+        {
+            var fields = Parse(info);
+            var id = CheckedUInt32(GetVarint(fields, LayoutField("ItemInfo", "ItemId", 1)));
+            return id == 0 ? null : new ItemRecord { Id = id, Count = GetVarint(fields, LayoutField("ItemInfo", "Count", 2)) };
+        }
+        catch (ProtocolError)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Next free search time (unix seconds), field 1 of the normal or advanced recruit notice; 0 when absent.</summary>
+    public static ulong ParseHeroRecruitNextTimestamp(byte[] body) =>
+        GetVarint(Parse(body), LayoutField("MsgGS2CLRecruitNotice", "NextTimestamp", 1));
+
+    /// <summary>Result field of the skill (0x2823) or star (0x2853) upgrade reply; 1 means accepted, anything else is a refusal code.</summary>
+    public static ulong ParseUpgradeReplyCode(byte[] body) =>
+        GetVarint(Parse(body), 1);
+
+    /// <summary>
+    /// Decodes <c>RadarData</c> (fields 1 RadarId, 2 RadarConfigId, 3 Status, 4 Param, 6 Position).
+    /// Param and Position are absent until the quest is accepted.
+    /// </summary>
+    public static RadarQuest ParseRadarData(byte[] body)
+    {
+        var fields = Parse(body);
+        (long X, long Y)? position = null;
+        if (GetBytes(fields, LayoutField("RadarData", "Position", 6)) is { } positionBytes)
+        {
+            var coordinates = Parse(positionBytes);
+            position = (unchecked((long)GetVarint(coordinates, LayoutField("vector2d", "X", 1))),
+                        unchecked((long)GetVarint(coordinates, LayoutField("vector2d", "Y", 2))));
+        }
+
+        return new RadarQuest(
+            GetVarint(fields, LayoutField("RadarData", "RadarId", 1)),
+            GetVarint(fields, LayoutField("RadarData", "RadarConfigId", 2)),
+            (uint)GetVarint(fields, LayoutField("RadarData", "Status", 3)),
+            GetVarint(fields, LayoutField("RadarData", "Param", 4)),
+            position);
+    }
+
+    /// <summary>Every quest in <c>MsgGS2CLRadarAllInfoNotice</c>, from its repeated Radars field.</summary>
+    public static IReadOnlyList<RadarQuest> ParseRadarAllInfoNotice(byte[] body)
+    {
+        var radarsField = LayoutField("MsgGS2CLRadarAllInfoNotice", "Radars", 5);
+        var quests = new List<RadarQuest>();
+        foreach (var field in Parse(body))
+        {
+            if (field.Number == radarsField && field.IsBytes)
+                quests.Add(ParseRadarData(field.Data));
+        }
+
+        return quests;
+    }
+
+    /// <summary>The quest in <c>MsgGS2CLRadarInfoNotice</c>, or null when the notice carries none.</summary>
+    public static RadarQuest? ParseRadarInfoNotice(byte[] body) =>
+        GetBytes(Parse(body), LayoutField("MsgGS2CLRadarInfoNotice", "Radar", 1)) is { } data
+            ? ParseRadarData(data)
+            : null;
+
+    public static ulong ParseDelRadarNotice(byte[] body) =>
+        GetVarint(Parse(body), LayoutField("MsgGS2CLDelRadarNotice", "RadarId", 1));
+
+    /// <summary>RadarId and error code (0 on success) of <c>MsgGS2CLRadarRewardReply</c>.</summary>
+    public static (ulong RadarId, ulong ErrorCode) ParseRadarRewardReply(byte[] body)
+    {
+        var fields = Parse(body);
+        return (GetVarint(fields, LayoutField("MsgGS2CLRadarRewardReply", "RadarId", 1)),
+                GetVarint(fields, LayoutField("MsgGS2CLRadarRewardReply", "ErrorCode", 99)));
+    }
+
+    /// <summary>RadarId and error code (0 on success) of <c>MsgGS2CLRadarAcceptReply</c>.</summary>
+    public static (ulong RadarId, ulong ErrorCode) ParseRadarAcceptReply(byte[] body)
+    {
+        var fields = Parse(body);
+        return (GetVarint(fields, LayoutField("MsgGS2CLRadarAcceptReply", "RadarId", 1)),
+                GetVarint(fields, LayoutField("MsgGS2CLRadarAcceptReply", "ErrorCode", 99)));
+    }
+
+    /// <summary>
+    /// Decode <c>MsgGS2CLItemUseReply</c>: the stack that was used, the server
+    /// error code (0 on success) and the resources it paid out.
+    /// </summary>
+    public static ItemUseResult ParseItemUseReply(byte[] body)
+    {
+        var fields = Parse(body);
+        var rewards = new List<ResourceGrant>();
+        if (GetBytes(fields, LayoutField("MsgGS2CLItemUseReply", "Reward", 4)) is { } rewardSet)
+        {
+            try
+            {
+                foreach (var field in Parse(rewardSet))
+                {
+                    if (field.Number != LayoutField("ResourceSet", "Res", 1) || !field.IsBytes)
+                        continue;
+                    try
+                    {
+                        var resource = Parse(field.Data);
+                        rewards.Add(new ResourceGrant
+                        {
+                            ResType = CheckedUInt32(GetVarint(resource, LayoutField("Resource", "ResType", 1))),
+                            SubType = CheckedUInt32(GetVarint(resource, LayoutField("Resource", "SubType", 2))),
+                            Value = GetVarint(resource, LayoutField("Resource", "Value", 3))
+                        });
+                    }
+                    catch (ProtocolError)
+                    {
+                        // One malformed reward must not hide the result.
+                    }
+                }
+            }
+            catch (ProtocolError)
+            {
+            }
+        }
+
+        return new ItemUseResult
+        {
+            Id = CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLItemUseReply", "Id", 1))),
+            Count = CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLItemUseReply", "Count", 2))),
+            ErrorCode = CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLItemUseReply", "ErrorCode", 99))),
+            Rewards = rewards
+        };
+    }
+
+    /// <summary>Decode <c>MsgGS2CLAllArmyNotice</c>; returns every owned troop stack.</summary>
+    public static List<TroopRecord> ParseAllArmyNotice(byte[] body)
+    {
+        var troops = new Dictionary<ulong, ulong>();
+        foreach (var outer in Parse(body))
+        {
+            if (outer.Number != LayoutField("MsgGS2CLAllArmyNotice", "Infos", 1) || !outer.IsBytes)
+                continue;
+            List<PbField> group;
+            try
+            {
+                group = Parse(outer.Data);
+            }
+            catch (ProtocolError)
+            {
+                continue;
+            }
+
+            foreach (var entry in group)
+            {
+                if (entry.Number != LayoutField("ArmyDataClientInitTroops", "InitTroops", 1) || !entry.IsBytes)
+                    continue;
+                try
+                {
+                    var info = Parse(entry.Data);
+                    var id = GetVarint(info, LayoutField("TroopData", "TroopId", 1));
+                    var count = GetVarint(info, LayoutField("TroopData", "TroopUints", 2));
+                    if (id != 0 && count != 0)
+                        troops[id] = Math.Max(troops.GetValueOrDefault(id), count);
+                }
+                catch (ProtocolError)
+                {
+                }
+            }
+        }
+
+        return troops.Select(pair => new TroopRecord { Id = pair.Key, Count = pair.Value }).ToList();
+    }
+
+    /// <summary>Decode the work state pushed for one barrack.</summary>
 
     public static ShelterStepReply ParseNoviceRecordReply(byte[] body) =>
         ParseShelterStepReply(body, "MsgGS2CLNoviceRecordReply", "GuideId", 1, 99);
@@ -3981,6 +5193,35 @@ public static class Protocol
             FVarint(LayoutField(message, "QueueIndex", 3), queueIndex));
         return Pack(CityCreateBuildingRequest, body);
     }
+
+    public static byte[] BuildTrainRequest(uint armyId, ulong count, uint barrackId)
+    {
+        if (armyId == 0)
+            throw new ArgumentOutOfRangeException(nameof(armyId));
+        if (count == 0)
+            throw new ArgumentOutOfRangeException(nameof(count));
+        if (barrackId == 0)
+            throw new ArgumentOutOfRangeException(nameof(barrackId));
+
+        const string message = "MsgCL2GSTrainRequest";
+        var army = Concat(
+            FVarint(LayoutField("ArmyInfo", "ArmyId", 1), armyId),
+            FVarint(LayoutField("ArmyInfo", "Count", 2), count));
+        var body = Concat(
+            FMsg(LayoutField(message, "Army", 1), army),
+            FVarint(LayoutField(message, "BarrackId", 2), barrackId));
+        return Pack(TrainRequest, body);
+    }
+
+    /// <summary>Collect the completed troop batch from a barrack.</summary>
+    public static byte[] BuildDealArmyRequest(uint barrackId)
+    {
+        if (barrackId == 0)
+            throw new ArgumentOutOfRangeException(nameof(barrackId));
+        return Pack(DealArmyRequest,
+            FVarint(LayoutField("MsgCL2GSDealArmyRequest", "BarrackId", 1), barrackId));
+    }
+
 
     /// <summary>Start researching one technology level in the Research Lab (TechId = 1).</summary>
     public static byte[] BuildResearchRequest(uint techId)
