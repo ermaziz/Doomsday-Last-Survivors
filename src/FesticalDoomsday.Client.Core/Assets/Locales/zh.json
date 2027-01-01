@@ -798,6 +798,7 @@
     "WebView2InstallComplete": "安装完成。请重新启动直接登录。",
     "WebView2InstallFailed": "安装失败：{0}",
     "WebView2ManualInstall": "请手动安装 Microsoft Edge WebView2 运行时，然后重新启动应用程序。",
-    "WebView2InstallerDetectedFailure": "安装程序退出代码为 {0}，但未检测到运行时。"
+    "WebView2InstallerDetectedFailure": "安装程序退出代码为 {0}，但未检测到运行时。",
+    "BetaBadge": "测试版"
   }
 }
