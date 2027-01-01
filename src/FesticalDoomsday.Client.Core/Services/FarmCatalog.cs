@@ -339,6 +339,23 @@ public static class FarmCatalog
     public static uint CastleForSlots(uint slots) =>
         CastleRows.FirstOrDefault(entry => entry.Slots >= slots)?.Castle ?? 1;
 
+    /// <summary>
+    /// Training resource costs are not part of the farm catalog yet. Return
+    /// null rather than inventing an "exact" batch from unrelated march data.
+    /// </summary>
+    public static uint? MaximumAffordableTrainCount(uint armyId, CityResourceBalances balances) => null;
+
+    /// <summary>
+    /// Safe fallback while exact barrack costs are unavailable: train one
+    /// unit per cycle, avoiding speculative large resource commitments.
+    /// </summary>
+    public static uint EstimatedTrainBatchCount(uint headquartersLevel, CityResourceBalances? balances) => 1;
+
+    /// <summary>Reduce a rejected batch conservatively until it reaches one unit.</summary>
+    public static uint ReduceTrainBatchAfterCapacityRejection(uint batchCount) =>
+        batchCount <= 1 ? 0 : Math.Max(1, batchCount / 2);
+
+
     private static FarmCatalogFile? Load()
     {
         // A table refreshed by Update Client wins over the embedded copy,
