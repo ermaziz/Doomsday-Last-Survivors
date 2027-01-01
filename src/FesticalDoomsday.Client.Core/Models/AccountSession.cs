@@ -21,6 +21,8 @@ public sealed class AccountSession : INotifyPropertyChanged
     private bool _cityGrowthEnabled;
     private bool _growUpEnabled;
     private bool _refineryEnabled;
+    private bool _autoTrainEnabled;
+    private string _autoTrainStatusMessage = string.Empty;
     private bool _refineryKnown;
     private bool _refineryPresent;
     private bool _allianceHelpEnabled;
@@ -202,6 +204,7 @@ public sealed class AccountSession : INotifyPropertyChanged
                 CityGrowthEnabled = false;
                 GrowUpEnabled = false;
                 RefineryEnabled = false;
+                SetAutoTrainState(false, "disconnected", string.Empty);
                 ResetRefineryBuilding();
             }
         }
@@ -581,6 +584,32 @@ public sealed class AccountSession : INotifyPropertyChanged
         : RefineryMissing
             ? Localizer.Instance["RefineryNoRefinery"]
             : Localizer.Instance["RefineryTip"];
+
+    /// <summary>Whether automatic troop training is currently enabled by the backend.</summary>
+    public bool AutoTrainEnabled
+    {
+        get => _autoTrainEnabled;
+        private set
+        {
+            if (Set(ref _autoTrainEnabled, value))
+                Raise(nameof(AutoTrainChipText));
+        }
+    }
+
+    public string AutoTrainChipText => Localizer.Instance[AutoTrainEnabled ? "AutoTrainRunning" : "AutoTrainChip"];
+
+    public string AutoTrainTip => string.IsNullOrWhiteSpace(_autoTrainStatusMessage)
+        ? Localizer.Instance["AutoTrainTip"]
+        : _autoTrainStatusMessage;
+
+    public void SetAutoTrainState(bool enabled, string status, string message)
+    {
+        AutoTrainEnabled = enabled;
+        if (_autoTrainStatusMessage == message)
+            return;
+        _autoTrainStatusMessage = message;
+        Raise(nameof(AutoTrainTip));
+    }
 
     /// <summary>True once the server reported this account's city (building presence known).</summary>
     public bool RefineryKnown => _refineryKnown;
