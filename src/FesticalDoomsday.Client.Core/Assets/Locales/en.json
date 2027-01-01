@@ -798,6 +798,14 @@
     "WebView2InstallComplete": "Installation complete. Restart Direct Login.",
     "WebView2InstallFailed": "Installation failed: {0}",
     "WebView2ManualInstall": "Install Microsoft Edge WebView2 Runtime manually, then restart the application.",
-    "WebView2InstallerDetectedFailure": "Installer exited with code {0}; runtime was not detected."
+    "WebView2InstallerDetectedFailure": "Installer exited with code {0}; runtime was not detected.",
+    "AutoTrainingStart": "Auto Training",
+    "AutoTrainingOn": "Auto Training: ON",
+    "AutoTrainingTip": "Automatically train the highest available troop tier and collect completed batches on connected accounts.",
+    "AutoTrainingTipRunning": "Automatic troop training and collection are enabled.",
+    "AutoTrainingChipRunning": "Training ON",
+    "AutoTrainingChipOff": "Training OFF",
+    "TextAutoTrainingStarted": "Automatic troop training started for {0} connected account(s).",
+    "TextAutoTrainingStopped": "Automatic troop training stopped for {0} connected account(s)."
   }
 }
