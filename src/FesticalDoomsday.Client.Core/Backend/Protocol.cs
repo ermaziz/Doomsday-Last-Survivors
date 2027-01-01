@@ -1160,6 +1160,7 @@ public static class Protocol
 
     /// <summary>TaskStatus award/claimable marker, from the runtime layout.</summary>
     public static uint TaskStatusAward => LayoutEnumUInt("Protomsg.TaskStatus", "KTaskStatusAward", 2);
+    public static uint TaskStatusExecute => LayoutEnumUInt("Protomsg.TaskStatus", "KTaskStatusExecute", 1);
 
     /// <summary>EntityType castle kind, from the runtime layout.</summary>
     public static uint CastleEntityKind => LayoutEnumUInt("Protomsg.EntityType", "KEntityTypeCastle", 101);
@@ -1207,6 +1208,20 @@ public static class Protocol
     public const ushort PlayerAllNoviceRecordNotice = 0x2C98;
     public const ushort NoviceRecordStep = 0x2C99;
     public const ushort NoviceRecordStepAck = 0x2C9A;
+    // ---- starter task and mist discovery messages --------------------------
+    public const ushort TaskInfoRequest = 0x27FA;
+    public const ushort TaskInfoReply = 0x27FB;
+    public const ushort TaskMainTaskUpdateNotice = 0x27FC;
+    public const ushort TaskOpenChapterNotice = 0x290D;
+    public const ushort TaskChapterAwardReply = 0x290F;
+    public const ushort TaskBranchTaskUpdateNotice = 0x2938;
+    public const ushort TaskDailyTaskUpdateNotice = 0x293B;
+    public const ushort TaskBatchMainTaskAwardRequest = 0x3209;
+    public const ushort TaskBatchMainTaskAwardReply = 0x320A;
+    public const ushort MistRequest = 0x29A7;
+    public const ushort MistOpenNotice = 0x29AB;
+    public const ushort MistCleanNotice = 0x29AC;
+
     public const ushort TaskCityTaskUpdateNotice = 0x2C59;
     public const ushort TaskCityTaskAwardRequest = 0x2C5A;
     public const ushort TaskCityTaskAwardReply = 0x2C5B;
@@ -1865,6 +1880,16 @@ public static class Protocol
 
     /// <summary>KMsgCl2GsenterGameRequest - the empty 0x27A1 that starts the world load.</summary>
     public static byte[] BuildEnterGame() => Pack(EnterGame);
+
+    /// <summary>Request the starter task snapshot after entering the city.</summary>
+    public static byte[] BuildTaskInfoRequest() => Pack(TaskInfoRequest);
+
+    /// <summary>Request the current fog/mist state for the shelter.</summary>
+    public static byte[] BuildMistRequest() => Pack(MistRequest);
+
+    /// <summary>Claim all completed main starter-task rewards.</summary>
+    public static byte[] BuildTaskBatchMainTaskAwardRequest() => Pack(TaskBatchMainTaskAwardRequest);
+
 
     /// <summary>KMsgCl2GsnoviceRecordRequest (0x2C96) {f1 = GuideId}.</summary>
     public static byte[] BuildNoviceRecord(ulong guideId = 10112001) =>
@@ -5290,6 +5315,11 @@ public static class Protocol
         value <= int.MaxValue || value >= 0xFFFFFFFF80000000UL
             ? unchecked((int)value)
             : throw new ProtocolError("int32 field is out of range");
+
+    private static long CheckedInt64(ulong value) =>
+        value <= long.MaxValue || value >= 0x8000000000000000UL
+            ? unchecked((long)value)
+            : throw new ProtocolError("int64 field is out of range");
 
     /// <summary>The game's <c>BuildType</c> of the Trading Post.</summary>
     public const uint TradingPostBuildingType = 1031;
