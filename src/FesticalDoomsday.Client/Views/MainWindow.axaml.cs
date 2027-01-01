@@ -2189,7 +2189,7 @@ public partial class MainWindow : Window
                 sent++;
         }
 
-        SetStatus(Localizer.Instance.Format("TextAutoTrainStartedForSelected", "各兵营独立设置", sent),
+        SetStatus(Localizer.Instance.Format("TextAutoTrainStartedForSelected", Localizer.Instance["AutoTrainPerBarrackConfig"], sent),
             sent > 0 ? "success" : "warn");
     }
 
