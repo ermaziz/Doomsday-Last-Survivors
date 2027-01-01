@@ -798,6 +798,7 @@
     "WebView2InstallComplete": "Installation complete. Restart Direct Login.",
     "WebView2InstallFailed": "Installation failed: {0}",
     "WebView2ManualInstall": "Install Microsoft Edge WebView2 Runtime manually, then restart the application.",
-    "WebView2InstallerDetectedFailure": "Installer exited with code {0}; runtime was not detected."
+    "WebView2InstallerDetectedFailure": "Installer exited with code {0}; runtime was not detected.",
+    "BetaBadge": "BETA"
   }
 }
