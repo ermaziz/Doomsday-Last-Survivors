@@ -146,7 +146,7 @@ public partial class FarmStatusWindow : Window
 
             if (end is not { } endUtc)
             {
-                label.Text = "ETA unavailable";
+                label.Text = Localizer.Instance["FarmEtaUnavailable"];
                 progress.Value = 0;
                 continue;
             }
