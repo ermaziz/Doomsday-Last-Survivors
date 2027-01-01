@@ -3,6 +3,7 @@ using System.Net.Http;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using FesticalDoomsday.Client.Services;
 
 namespace FesticalDoomsday.Client.Views;
 
@@ -33,22 +34,22 @@ public partial class WebView2InstallWindow : Window
     {
         InstallButton.IsEnabled = false;
         CancelButton.IsEnabled = false;
-        MessageText.Text = "Downloading and installing Microsoft Edge WebView2 Runtime.";
+        MessageText.Text = Localizer.Instance["WebView2Downloading"];
         InstallProgress.IsVisible = true;
 
         using var installMutex = new Mutex(false, "FesticalDoomsday-WebView2-Installer");
         if (!installMutex.WaitOne(0))
         {
-            SetStatus("Another WebView2 installation is already in progress.");
+            SetStatus(Localizer.Instance["WebView2AnotherInstall"]);
             CancelButton.IsEnabled = true;
-            CancelButton.Content = "Close";
+            CancelButton.Content = Localizer.Instance["WebView2Close"];
             return;
         }
 
         var installerPath = Path.Combine(Path.GetTempPath(), "MicrosoftEdgeWebview2Setup.exe");
         try
         {
-            SetStatus("Downloading Evergreen bootstrapper...");
+            SetStatus(Localizer.Instance["WebView2DownloadEvergreen"]);
             using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
             using var response = await http.GetAsync(
                 "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
@@ -71,7 +72,7 @@ public partial class WebView2InstallWindow : Window
                 if (totalBytes is > 0)
                 {
                     var percent = (int)(downloaded * 100 / totalBytes.Value);
-                    SetStatus($"Downloading Evergreen bootstrapper... {percent}%");
+                    SetStatus(Localizer.Instance["WebView2DownloadEvergreen"] + $" {percent}%");
                     InstallProgress.IsIndeterminate = false;
                     InstallProgress.Maximum = 100;
                     InstallProgress.Value = percent;
@@ -81,7 +82,7 @@ public partial class WebView2InstallWindow : Window
             await destination.FlushAsync();
             await destination.DisposeAsync();
 
-            SetStatus("Installing Microsoft Edge WebView2 Runtime...");
+            SetStatus(Localizer.Instance["WebView2Installing"]);
             InstallProgress.IsIndeterminate = true;
 
             var startInfo = new ProcessStartInfo
@@ -94,31 +95,31 @@ public partial class WebView2InstallWindow : Window
 
             using var installer = Process.Start(startInfo);
             if (installer is null)
-                throw new InvalidOperationException("Could not start the WebView2 installer.");
+                throw new InvalidOperationException(Localizer.Instance["WebView2InstallerStartFailed"]);
 
             await installer.WaitForExitAsync();
 
             if (Program.IsWebView2RuntimeInstalled())
             {
                 Program.WriteDiagnostic("WebView2", "Runtime installed successfully.");
-                SetStatus("WebView2 Runtime installed successfully.");
+                SetStatus(Localizer.Instance["WebView2Installed"]);
                 InstallProgress.IsIndeterminate = false;
                 InstallProgress.Value = 100;
-                MessageText.Text = "Installation complete. Restart Direct Login.";
+                MessageText.Text = Localizer.Instance["WebView2InstallComplete"];
                 CancelButton.IsEnabled = true;
                 CancelButton.Content = "Close";
                 InstallButton.IsVisible = false;
             }
             else
             {
-                throw new InvalidOperationException($"Installer exited with code {installer.ExitCode}; runtime was not detected.");
+                throw new InvalidOperationException(Localizer.Instance.Format("WebView2InstallerDetectedFailure", installer.ExitCode));
             }
         }
         catch (Exception exception)
         {
             Program.WriteDiagnostic("WebView2", "Automatic installation failed: " + exception);
-            SetStatus("Installation failed: " + exception.Message);
-            MessageText.Text = "Install Microsoft Edge WebView2 Runtime manually, then restart the application.";
+            SetStatus(Localizer.Instance.Format("WebView2InstallFailed", exception.Message));
+            MessageText.Text = Localizer.Instance["WebView2ManualInstall"];
             InstallProgress.IsVisible = false;
             CancelButton.IsEnabled = true;
             CancelButton.Content = "Close";
