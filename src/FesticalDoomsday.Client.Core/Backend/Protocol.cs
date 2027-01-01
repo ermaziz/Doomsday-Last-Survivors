@@ -3578,21 +3578,6 @@ public static class Protocol
         return values;
     }
 
-    /// <summary>Decode the help result; recent game builds use ErrorCode field 99.</summary>
-    public static GuildAssistHelpReply ParseGuildAssistHelpOtherReply(byte[] body)
-    {
-        var fields = Parse(body);
-        var errorCode = Get(fields, LayoutField("MsgGS2CLGuildAssistHelpOtherReply", "ErrorCode", 99));
-        if (errorCode is null)
-            errorCode = Get(fields, 3); // legacy builds carried the code at field 3
-        return new GuildAssistHelpReply
-        {
-            AssistCount = GetVarint(fields, LayoutField("MsgGS2CLGuildAssistHelpOtherReply", "AssistCount", 1)),
-            Contribution = GetVarint(fields, LayoutField("MsgGS2CLGuildAssistHelpOtherReply", "Contribution", 2)),
-            ErrorCode = errorCode is { IsVarint: true } ? errorCode.Varint : 0
-        };
-    }
-
     // --------------------- alliance gifts & reward collection ------------------
 
     private static ActivityTaskEntry? ParseTaskData(byte[] data)
