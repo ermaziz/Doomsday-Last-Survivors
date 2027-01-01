@@ -424,7 +424,7 @@
                                                             Spacing="0">
                                                     <TextBlock Text="{loc:Loc Key=GrowUpButton}" FontSize="10.5"
                                                                HorizontalAlignment="Center" />
-                                                    <TextBlock Text="BETA" FontSize="6" FontWeight="Bold"
+                                                    <TextBlock Text="{loc:Loc Key=BetaBadge}" FontSize="6" FontWeight="Bold"
                                                                Foreground="{StaticResource MutedStrongBrush}"
                                                                HorizontalAlignment="Center" />
                                                 </StackPanel>
