@@ -349,7 +349,17 @@ public static class FarmCatalog
     /// Safe fallback while exact barrack costs are unavailable: train one
     /// unit per cycle, avoiding speculative large resource commitments.
     /// </summary>
-    public static uint EstimatedTrainBatchCount(uint headquartersLevel, CityResourceBalances? balances) => 1;
+    public static uint EstimatedTrainBatchCount(uint headquartersLevel, CityResourceBalances? balances)
+    {
+        // No per-troop training cost table is embedded yet. Do not infer a
+        // large batch from unrelated resource totals or train while balances
+        // are unknown; use one conservative unit when resource state exists.
+        if (balances is null)
+            return 0;
+        return balances.Food > 0 || balances.Wood > 0 || balances.Steel > 0 || balances.Oil > 0
+            ? 1u
+            : 0u;
+    }
 
     /// <summary>Reduce a rejected batch conservatively until it reaches one unit.</summary>
     public static uint ReduceTrainBatchAfterCapacityRejection(uint batchCount) =>
