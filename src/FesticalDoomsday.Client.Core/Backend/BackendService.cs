@@ -1829,6 +1829,7 @@ public sealed class BackendService : IDisposable
         private readonly object _shelterLock = new();
         private readonly HashSet<uint> _recordedGuideIds = new();
         private bool _recordedGuidesKnown;
+        private bool _taskChapterAwardPaused;
         private uint _chessCellId;
         private readonly HashSet<uint> _chessCompleted = new();
         private readonly HashSet<uint> _chessZones = new();
@@ -3920,7 +3921,7 @@ public sealed class BackendService : IDisposable
         }
 
         /// <summary>False once this account's connection is closed or the backend has moved on; loops stop quietly.</summary>
-        private bool IsLinkOpen(GameClient game) => !_shutdown && ReferenceEquals(_game, game) && game.IsOpen;
+        private bool IsLinkOpen(GameClient game) => !_shutdown && ReferenceEquals(_game, game);
 
         private void CollectMailRewards(GameClient game, GiftCollectOutcome outcome)
         {
@@ -3993,8 +3994,8 @@ public sealed class BackendService : IDisposable
                 return;
             try
             {
-                game.SendPaced(Protocol.BuildTaskInfoRequest());
-                game.SendPaced(Protocol.BuildMistRequest());
+                game.Send(Protocol.BuildTaskInfoRequest());
+                game.Send(Protocol.BuildMistRequest());
             }
             catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
             {
@@ -4009,7 +4010,7 @@ public sealed class BackendService : IDisposable
                 return;
             try
             {
-                game.SendPaced(Protocol.BuildTaskBatchMainTaskAwardRequest());
+                game.Send(Protocol.BuildTaskBatchMainTaskAwardRequest());
             }
             catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
             {
@@ -4233,7 +4234,7 @@ public sealed class BackendService : IDisposable
 
             try
             {
-                game.SendPaced(next.Kind switch
+                game.Send(next.Kind switch
                 {
                     ShelterStepKind.FogRecord => Protocol.BuildNoviceRecord(next.Id),
                     ShelterStepKind.TaskCost => Protocol.BuildTaskCityCostRequest(next.Id),
@@ -5876,6 +5877,36 @@ public sealed class BackendService : IDisposable
         // the pending awards or straight to the bag), GetBagRes moves the
         // pending awards into the bag, and Uplev raises the Refinery level.
         // Exactly one request is in flight at a time.
+        private void AddCollectedTroops(uint armyId, ulong count)
+        {
+            if (armyId == 0 || count == 0)
+            {
+                _farmWake.Set();
+                return;
+            }
+
+            TroopRecord[] roster;
+            lock (_bountyLock)
+            {
+                var index = _troops.FindIndex(troop => troop.Id == armyId);
+                if (index >= 0)
+                {
+                    var existing = _troops[index];
+                    var total = existing.Count + Math.Min(ulong.MaxValue - existing.Count, count);
+                    _troops[index] = new TroopRecord { Id = existing.Id, Count = total };
+                }
+                else
+                {
+                    _troops.Add(new TroopRecord { Id = armyId, Count = count });
+                }
+                roster = _troops.ToArray();
+            }
+
+            EmitFarmRoster();
+            _farmWake.Set();
+        }
+
+
         private void StartAutoTrain(uint count)
         {
             if (_game is null)
@@ -6272,7 +6303,7 @@ public sealed class BackendService : IDisposable
 
             try
             {
-                game.SendPaced(request);
+                game.Send(request);
                 EmitAutoTrainState(true, collect ? "collecting" : "training",
                     collect ? $"Collecting completed troops from barrack {barrackId}." :
                         $"Training troop {armyId} in barrack {barrackId}.");
