@@ -1647,6 +1647,22 @@ public sealed class BackendService : IDisposable
         private readonly BlockingCollection<BackendCommand> _queue = new();
         private readonly BlockingCollection<(ushort Opcode, byte[] Body)> _guildReplies = new();
         private readonly object _helpLock = new();
+        private readonly object _autoMailLock = new();
+        private bool _autoMailListPending;
+        private bool _autoMailOperatorPending;
+        private double _autoMailListSentAt;
+        private double _autoMailOperatorSentAt;
+        private TaskCompletionSource<MailListReply?>? _mailListWaiter;
+        private TaskCompletionSource<MailOperatorResult?>? _mailOperatorWaiter;
+        private const double AutoMailReplyTimeoutSeconds = 15;
+        // The protocol dump does not state a server limit for mail operations; keep batches small.
+        private const int MailClaimBatchSize = 50;
+        private const int MailListBatchSize = 50;
+        private readonly Queue<(MailOperatorAction Action, ulong[] MailIds)> _autoMailOperations = new();
+        private ulong[] _autoMailIds = Array.Empty<ulong>();
+        private double _autoMailNextCheckAt;
+        private double _earlyMailLogUntil;
+
         private readonly Thread _worker;
 
         private volatile GameClient? _game;
@@ -1801,6 +1817,44 @@ public sealed class BackendService : IDisposable
         private readonly HashSet<(uint BuildingType, int X, int Y)> _growUpRejectedCoords = new();
         private CityBuildingCatalog? _growUpBuildingCatalog;
         private ScienceCatalog? _growUpScienceCatalog;
+        // ---- shelter fog and city tasks (guarded by _shelterLock) ----------
+        private enum ShelterStepKind
+        {
+            FogRecord, TaskCost, TaskClaim, ZoneClear, ChessFunction, RuinClear, KsStageInfo, KsFight,
+            BoxClaim, Activate, RebuildList, Rebuild
+        }
+        private sealed record PendingShelterStep(
+            ShelterStepKind Kind, uint Id, double SentAt, uint CellId = 0,
+            IReadOnlyDictionary<uint, uint>? Formation = null, bool LastAttempt = true, string? Label = null);
+        private readonly object _shelterLock = new();
+        private readonly HashSet<uint> _recordedGuideIds = new();
+        private bool _recordedGuidesKnown;
+        private uint _chessCellId;
+        private readonly HashSet<uint> _chessCompleted = new();
+        private readonly HashSet<uint> _chessZones = new();
+        private bool _chessZonesKnown;
+        private readonly Dictionary<uint, ChessBoardBox> _chessBoxes = new();
+        private readonly HashSet<ulong> _rebuiltBuildingIds = new();
+        private bool _rebuildListKnown;
+        // Last Headquarters level seen by GrowUP (guarded by _shelterLock); a rise re-opens refused ruins.
+        private uint _growUpObservedCastleLevel;
+        // The static JSON tables are read from disk once and shared by every account.
+        private static readonly object SharedCatalogLock = new();
+        private static BrokenBuildingCatalog? _brokenBuildingCatalog;
+        private static bool _brokenBuildingCatalogFailed;
+        private static ChessboardCatalog? _chessboardCatalog;
+        private static bool _chessboardCatalogFailed;
+        private bool _ksStageInfoKnown;
+        private readonly HashSet<uint> _ksClearedStages = new();
+        private readonly Dictionary<uint, uint> _ksSavedFormation = new();
+        private readonly Dictionary<uint, int> _ksFightAttempts = new();
+        private readonly Dictionary<uint, uint> _cityTaskStatuses = new();
+        private readonly HashSet<(ShelterStepKind Kind, uint Id)> _shelterRefused = new();
+        private PendingShelterStep? _shelterPending;
+        private static ShelterAreaCatalog? _shelterAreaCatalog;
+        private static bool _shelterAreaCatalogFailed;
+        private double _shelterLastIdleReport;
+
         private sealed record GrowUpResourceOperation(
             string RequestId,
             string ActionKey,
@@ -1886,6 +1940,58 @@ public sealed class BackendService : IDisposable
         private (uint Level, ulong Exp)? _refineryUplevAttempted;
         private Thread? _refineryWorker;
         private volatile bool _refineryWorkerStop;
+
+        // ---- Auto Training --------------------------------------------------
+        private const double AutoTrainCheckIntervalSeconds = 4 * 60 * 60;
+        private const double AutoTrainRetryIntervalSeconds = 90;
+        private const double AutoTrainBusyPauseSeconds = 30 * 60;
+        private const double AutoTrainRejectedTroopBlockSeconds = 90 * 60;
+        private const double AutoTrainBarrackBlockSeconds = 60 * 60;
+        private const double AutoTrainFinishGraceSeconds = 2;
+        private const double AutoTrainReplyTimeoutSeconds = 30;
+        private static readonly IReadOnlyDictionary<uint, uint> AutoTrainBuildingTroopTypes = new Dictionary<uint, uint>
+        {
+            [1034] = 1,
+            [1035] = 2,
+            [1036] = 3,
+            [1037] = 4
+        };
+        // Per troop type: the tier-1 and tier-2 unit IDs. Only these two tiers are ever trained.
+        private static readonly IReadOnlyDictionary<uint, (uint Tier1, uint Tier2)> AutoTrainTierTroopIds = new Dictionary<uint, (uint Tier1, uint Tier2)>
+        {
+            [1] = (101, 102),
+            [2] = (111, 112),
+            [3] = (121, 122),
+            [4] = (131, 132)
+        };
+        private static readonly TimeSpan AutoTrainTier1FallbackDuration = TimeSpan.FromDays(5);
+        private readonly object _autoTrainLock = new();
+        private readonly Dictionary<uint, TrainWorkRecord> _autoTrainWorks = new();
+        private readonly Dictionary<uint, double> _autoTrainNextActionAt = new();
+        private readonly Dictionary<uint, int> _autoTrainCandidateIndexes = new();
+        private readonly Dictionary<uint, HashSet<uint>> _autoTrainRejectedArmyIds = new();
+        // Troops the server refused with error 102: skipped until this monotonic time.
+        private readonly Dictionary<uint, double> _autoTrainTroopBlockedUntil = new();
+        // Barracks whose tier-2 unit is not researched in the lab (error 5804): only tier 1 is trained until this UTC time.
+        // Not cleared by stop/start or disconnect, so the fallback holds for the life of the process.
+        private readonly Dictionary<uint, DateTime> _autoTrainTier1OnlyUntilUtc = new();
+        // Barracks whose basic unit was refused (error 102 or 5804): no automatic training there until this monotonic time.
+        private readonly Dictionary<uint, double> _autoTrainBarrackBlockedUntil = new();
+        private readonly Dictionary<uint, AutoTrainChoice> _autoTrainChoices = new();
+        private readonly Dictionary<uint, AutoTrainCapacityLimit> _autoTrainCapacityLimits = new();
+        private readonly Dictionary<uint, AutoTrainAccepted> _autoTrainAccepted = new();
+        private readonly HashSet<uint> _autoTrainAcceptedWork = new();
+        private (string Status, string Message)? _autoTrainStall;
+        private double _autoTrainNextCityRefreshAt;
+        private volatile bool _autoTrainEnabled;
+        private uint _autoTrainCount;
+        private AutoTrainPending? _autoTrainPending;
+        private Thread? _autoTrainWorker;
+        private volatile bool _autoTrainWorkerStop;
+        private sealed record AutoTrainChoice(uint ArmyId, uint BatchCount);
+        private sealed record AutoTrainCapacityLimit(uint BarracksLevel, uint BatchCount);
+        private sealed record AutoTrainAccepted(uint ArmyId, uint BatchCount, uint BarracksLevel);
+        private sealed record AutoTrainPending(uint BarrackId, bool Collect, uint ArmyId, uint BatchCount, double SentAt);
 
         // ---- Auto Farm ------------------------------------------------------
         /// <summary>
@@ -3414,6 +3520,1408 @@ public sealed class BackendService : IDisposable
                 (slotIndex >= 0 ? $" (Auto Farm slot {slotIndex + 1})." : "."));
         }
 
+        private void RequestAutoMailList(GameClient? game = null, bool force = false)
+        {
+            game ??= _game;
+            if (game is null)
+                return;
+
+            ulong[] mailIds;
+            lock (_autoMailLock)
+            {
+                if (_autoMailIds.Length == 0 || _autoMailListPending || _autoMailOperatorPending ||
+                    (!force && Monotonic.Now < _autoMailNextCheckAt))
+                    return;
+                _autoMailListPending = true;
+                _autoMailListSentAt = Monotonic.Now;
+                _autoMailNextCheckAt = Monotonic.Now + 900;
+                mailIds = _autoMailIds.Take(MailListBatchSize).ToArray();
+            }
+
+            try
+            {
+                game.Send(Protocol.BuildMailListRequest(mailIds));
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+            {
+                lock (_autoMailLock)
+                    _autoMailListPending = false;
+                Log($"Could not request the mail list: {exception.Message}", "warn");
+            }
+        }
+
+        // Mail-range frames received right after login are logged, so an announced
+        // ID list can be told apart from one that arrives but yields no IDs.
+        private static string DescribeMailIdList(byte[] body)
+        {
+            try
+            {
+                return $"{Protocol.ParseMailIdListNotice(body).Count} mail ID(s) parsed";
+            }
+            catch (ProtocolError exception)
+            {
+                return $"could not decode the IDs ({exception.Message})";
+            }
+        }
+
+        private void HandleMailIdListNotice(byte[] body)
+        {
+            IReadOnlyList<ulong> mailIds;
+            try
+            {
+                mailIds = Protocol.ParseMailIdListNotice(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the mail ID list: {exception.Message}", "warn");
+                return;
+            }
+
+            MergeAutoMailIds(mailIds);
+            if (mailIds.Count > 0)
+                RequestAutoMailList(force: true);
+        }
+
+        // A notice may cover only part of the mailbox (the server can split it
+        // by tab), so IDs accumulate within a session instead of being replaced.
+        private void MergeAutoMailIds(IEnumerable<ulong> mailIds)
+        {
+            lock (_autoMailLock)
+                _autoMailIds = _autoMailIds.Union(mailIds).ToArray();
+        }
+
+        private void NoteNewMailId(byte[] body)
+        {
+            ulong mailId;
+            try
+            {
+                mailId = Protocol.ParseMailNewNoticeId(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the new mail ID: {exception.Message}", "warn");
+                return;
+            }
+
+            if (mailId != 0)
+                MergeAutoMailIds(new[] { mailId });
+        }
+
+        private void HandleMailListReply(byte[] body)
+        {
+            MailListReply reply;
+            try
+            {
+                reply = Protocol.ParseMailListReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                TakeMailListWaiter()?.TrySetResult(null);
+                Log($"Could not decode the mail list: {exception.Message}", "warn");
+                return;
+            }
+
+            // A Reward collect step that is waiting for this reply decides what to claim.
+            var listWaiter = TakeMailListWaiter();
+            if (listWaiter is not null)
+            {
+                listWaiter.TrySetResult(reply);
+                return;
+            }
+
+            if (reply.ErrorCode != 0)
+            {
+                Log($"The server rejected the mail-list request (error {reply.ErrorCode}).", "warn");
+                lock (_autoMailLock)
+                    _autoMailNextCheckAt = Monotonic.Now + 60;
+                return;
+            }
+
+            var unreadMailIds = reply.Mails
+                .Where(mail => mail.ReadFlag == 0)
+                .Select(mail => mail.Id)
+                .Distinct()
+                .ToArray();
+            var unclaimedMailIds = reply.Mails
+                .Where(mail => mail.HasUnclaimedAttachments)
+                .Select(mail => mail.Id)
+                .Distinct()
+                .ToArray();
+
+            lock (_autoMailLock)
+            {
+                if (_autoMailOperatorPending)
+                    return;
+                _autoMailOperations.Clear();
+                if (unreadMailIds.Length > 0)
+                    _autoMailOperations.Enqueue((MailOperatorAction.Read, unreadMailIds));
+                // Attachments are claimed only while Auto Collect Rewards is on.
+                if (unclaimedMailIds.Length > 0 && AppLog.GiftCollectEnabled)
+                    _autoMailOperations.Enqueue((MailOperatorAction.Extract, unclaimedMailIds));
+            }
+
+            SendNextAutoMailOperation();
+        }
+
+        private void SendNextAutoMailOperation()
+        {
+            var game = _game;
+            if (game is null)
+                return;
+
+            (MailOperatorAction Action, ulong[] MailIds) operation;
+            lock (_autoMailLock)
+            {
+                if (_autoMailOperatorPending || _autoMailOperations.Count == 0)
+                    return;
+                operation = _autoMailOperations.Dequeue();
+                _autoMailOperatorPending = true;
+                _autoMailOperatorSentAt = Monotonic.Now;
+            }
+
+            try
+            {
+                game.Send(Protocol.BuildMailOperatorRequest(operation.MailIds, operation.Action));
+                var verb = operation.Action == MailOperatorAction.Read ? "reading" : "claiming attachments from";
+                Log($"Auto Mail is {verb} {operation.MailIds.Length} message(s).");
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+            {
+                lock (_autoMailLock)
+                {
+                    _autoMailOperatorPending = false;
+                    _autoMailOperations.Clear();
+                    _autoMailNextCheckAt = Monotonic.Now + 60;
+                }
+                Log($"Could not send the mail operation: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleMailOperatorReply(byte[] body)
+        {
+            MailOperatorResult? reply = null;
+            try
+            {
+                reply = Protocol.ParseMailOperatorReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                lock (_autoMailLock)
+                {
+                    _autoMailOperations.Clear();
+                    _autoMailNextCheckAt = Monotonic.Now + 60;
+                }
+                Log($"Could not decode the mail-operation reply: {exception.Message}", "warn");
+            }
+
+            var operatorWaiter = TakeMailOperatorWaiter();
+            if (operatorWaiter is not null)
+            {
+                operatorWaiter.TrySetResult(reply);
+            }
+            else
+            {
+                lock (_autoMailLock)
+                {
+                    if (_autoMailOperations.Count == 0)
+                        _autoMailNextCheckAt = Monotonic.Now + 900;
+                }
+
+                if (reply is not null && reply.ErrorCode != 0)
+                    Log($"The server rejected the mail read/claim request (error {reply.ErrorCode}).", "warn");
+                else if (reply is not null)
+                    Log("Auto Mail operation completed.");
+            }
+            SendNextAutoMailOperation();
+        }
+
+        private TaskCompletionSource<MailListReply?>? TakeMailListWaiter()
+        {
+            lock (_autoMailLock)
+            {
+                var waiter = _mailListWaiter;
+                _mailListWaiter = null;
+                _autoMailListPending = false;
+                return waiter;
+            }
+        }
+
+        private TaskCompletionSource<MailOperatorResult?>? TakeMailOperatorWaiter()
+        {
+            lock (_autoMailLock)
+            {
+                var waiter = _mailOperatorWaiter;
+                _mailOperatorWaiter = null;
+                _autoMailOperatorPending = false;
+                return waiter;
+            }
+        }
+
+        /// <summary>Resets a mail request whose reply never arrived, so the reward cycle cannot hang.</summary>
+        private void ExpireAutoMailRequests()
+        {
+            TaskCompletionSource<MailListReply?>? listWaiter = null;
+            TaskCompletionSource<MailOperatorResult?>? operatorWaiter = null;
+            var listExpired = false;
+            var operatorExpired = false;
+            lock (_autoMailLock)
+            {
+                var now = Monotonic.Now;
+                if (_autoMailListPending && now - _autoMailListSentAt >= AutoMailReplyTimeoutSeconds)
+                {
+                    listExpired = true;
+                    _autoMailListPending = false;
+                    listWaiter = _mailListWaiter;
+                    _mailListWaiter = null;
+                }
+
+                if (_autoMailOperatorPending && now - _autoMailOperatorSentAt >= AutoMailReplyTimeoutSeconds)
+                {
+                    operatorExpired = true;
+                    _autoMailOperatorPending = false;
+                    operatorWaiter = _mailOperatorWaiter;
+                    _mailOperatorWaiter = null;
+                    _autoMailOperations.Clear();
+                    _autoMailNextCheckAt = now + 60;
+                }
+            }
+
+            listWaiter?.TrySetResult(null);
+            operatorWaiter?.TrySetResult(null);
+            if (listExpired)
+                Log("Auto Mail: no mail-list reply within 15 s; resetting the wait.", "warn");
+            if (operatorExpired)
+                Log("Auto Mail: no mail-operation reply within 15 s; resetting the wait.", "warn");
+        }
+
+        /// <summary>
+        /// Requests the mail list for one batch of announced IDs and waits for its reply.
+        /// Null means the send failed, the reply timed out, or the pass was shut down.
+        /// </summary>
+        private MailListReply? AwaitMailList(GameClient game, IReadOnlyList<ulong> mailIds)
+        {
+            var completion = new TaskCompletionSource<MailListReply?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var deadline = Monotonic.Now + AutoMailReplyTimeoutSeconds;
+            while (true)
+            {
+                lock (_autoMailLock)
+                {
+                    if (!_autoMailListPending && !_autoMailOperatorPending)
+                    {
+                        _autoMailListPending = true;
+                        _autoMailListSentAt = Monotonic.Now;
+                        _mailListWaiter = completion;
+                        break;
+                    }
+                }
+
+                if (_shutdown || Monotonic.Now >= deadline)
+                    return null;
+                Thread.Sleep(100);
+            }
+
+            try
+            {
+                game.Send(Protocol.BuildMailListRequest(mailIds));
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+            {
+                ReleaseMailListWaiter(completion);
+                Log($"Could not request the mail list: {exception.Message}", "warn");
+                return null;
+            }
+
+            if (!completion.Task.Wait(TimeSpan.FromSeconds(AutoMailReplyTimeoutSeconds)))
+            {
+                ReleaseMailListWaiter(completion);
+                Log("Mail list reply timed out after 15 s.", "warn");
+                return null;
+            }
+
+            return completion.Task.Result;
+        }
+
+        /// <summary>
+        /// Sends one mail operation for a Reward collect pass and waits for its reply.
+        /// Null means the send failed, the reply timed out, or the pass was shut down.
+        /// </summary>
+        private MailOperatorResult? AwaitMailOperator(GameClient game, ulong[] mailIds, MailOperatorAction action)
+        {
+            var completion = new TaskCompletionSource<MailOperatorResult?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var deadline = Monotonic.Now + AutoMailReplyTimeoutSeconds;
+            while (true)
+            {
+                lock (_autoMailLock)
+                {
+                    if (!_autoMailListPending && !_autoMailOperatorPending)
+                    {
+                        _autoMailOperatorPending = true;
+                        _autoMailOperatorSentAt = Monotonic.Now;
+                        _mailOperatorWaiter = completion;
+                        break;
+                    }
+                }
+
+                if (_shutdown || Monotonic.Now >= deadline)
+                    return null;
+                Thread.Sleep(100);
+            }
+
+            try
+            {
+                game.Send(Protocol.BuildMailOperatorRequest(mailIds, action));
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+            {
+                ReleaseMailOperatorWaiter(completion);
+                Log($"Could not send the mail operation: {exception.Message}", "warn");
+                return null;
+            }
+
+            if (!completion.Task.Wait(TimeSpan.FromSeconds(AutoMailReplyTimeoutSeconds)))
+            {
+                ReleaseMailOperatorWaiter(completion);
+                Log("Mail operation reply timed out after 15 s.", "warn");
+                return null;
+            }
+
+            return completion.Task.Result;
+        }
+
+        private void ReleaseMailListWaiter(TaskCompletionSource<MailListReply?> completion)
+        {
+            lock (_autoMailLock)
+            {
+                if (!ReferenceEquals(_mailListWaiter, completion))
+                    return;
+                _mailListWaiter = null;
+                _autoMailListPending = false;
+            }
+        }
+
+        private void ReleaseMailOperatorWaiter(TaskCompletionSource<MailOperatorResult?> completion)
+        {
+            lock (_autoMailLock)
+            {
+                if (!ReferenceEquals(_mailOperatorWaiter, completion))
+                    return;
+                _mailOperatorWaiter = null;
+                _autoMailOperatorPending = false;
+            }
+        }
+
+        /// <summary>False once this account's connection is closed or the backend has moved on; loops stop quietly.</summary>
+        private void CollectMailRewards(GameClient game, GiftCollectOutcome outcome)
+        {
+            ulong[] announcedIds;
+            lock (_autoMailLock)
+            {
+                if (_autoMailIds.Length == 0)
+                {
+                    Log("Mail rewards skipped: no mail IDs were announced this session.");
+                    return;
+                }
+                announcedIds = _autoMailIds;
+            }
+
+            // The game lists the announced IDs in batches and gets one reply per batch.
+            // Mails from every tab (System, Alliance, Reports) come back in these replies.
+            var claimable = new List<ulong>();
+            var listedCount = 0;
+            for (var offset = 0; offset < announcedIds.Length; offset += MailListBatchSize)
+            {
+                if (!IsLinkOpen(game) || _giftCollectCancelRequested)
+                    return;
+
+                var ids = announcedIds.Skip(offset).Take(MailListBatchSize).ToArray();
+                var list = AwaitMailList(game, ids);
+                if (list is null)
+                {
+                    outcome.Errors++;
+                    return;
+                }
+                if (list.ErrorCode != 0)
+                {
+                    outcome.Errors++;
+                    Log($"The server rejected the mail-list request (error {list.ErrorCode}).", "warn");
+                    continue;
+                }
+
+                listedCount += list.Mails.Count;
+                MergeAutoMailIds(list.Mails.Select(mail => mail.Id));
+                claimable.AddRange(list.Mails
+                    .Where(mail => mail.HasUnclaimedAttachments)
+                    .Select(mail => mail.Id));
+            }
+            if (listedCount == 0)
+                Log("Mail rewards: the server returned an empty mailbox.");
+
+            var claimIds = claimable.Distinct().ToArray();
+            for (var offset = 0; offset < claimIds.Length; offset += MailClaimBatchSize)
+            {
+                if (!IsLinkOpen(game) || _giftCollectCancelRequested)
+                    return;
+
+                var batch = claimIds.Skip(offset).Take(MailClaimBatchSize).ToArray();
+                var result = AwaitMailOperator(game, batch, MailOperatorAction.Extract);
+                if (result is null || result.ErrorCode != 0)
+                {
+                    outcome.Errors++;
+                    if (result is not null)
+                        Log($"The server rejected the mail claim request (error {result.ErrorCode}).", "warn");
+                    continue;
+                }
+
+                outcome.MailClaimed += batch.Length;
+            }
+        }
+
+        private void StartShelterAutomation(GameClient game)
+        {
+            if (!IsLinkOpen(game))
+                return;
+            try
+            {
+                game.SendPaced(Protocol.BuildTaskInfoRequest());
+                game.SendPaced(Protocol.BuildMistRequest());
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+            {
+                Log($"Could not query shelter tasks and open areas: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleShelterTaskInfoReply()
+        {
+            var game = _game;
+            if (game is null || !IsLinkOpen(game))
+                return;
+            try
+            {
+                game.SendPaced(Protocol.BuildTaskBatchMainTaskAwardRequest());
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+            {
+                Log($"Could not claim completed starter-task rewards: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleShelterTaskAwardReply(byte[] body, string message)
+        {
+            int errorCode;
+            try
+            {
+                errorCode = Protocol.ParseErrorCode(body, message);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode {message}: {exception.Message}", "warn");
+                return;
+            }
+
+            if (errorCode != 0)
+            {
+                if (message == "MsgGS2CLTaskChapterAwardReply" && errorCode == 2704 && !_taskChapterAwardPaused)
+                {
+                    _taskChapterAwardPaused = true;
+                    Log("Chapter reward claiming is paused after server error 2704; no further chapter-award requests will be sent until task status can be verified.", "warn");
+                }
+                else
+                {
+                    Log($"The server rejected {message} (error {errorCode}).", "warn");
+                }
+                return;
+            }
+
+            RequestCityInfo(force: true);
+        }
+
+        private ShelterAreaCatalog? GrowUpShelterAreas()
+        {
+            string error;
+            lock (SharedCatalogLock)
+            {
+                if (_shelterAreaCatalog is not null || _shelterAreaCatalogFailed)
+                    return _shelterAreaCatalog;
+                try
+                {
+                    return _shelterAreaCatalog = ShelterAreaCatalog.LoadDefault();
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+                {
+                    _shelterAreaCatalogFailed = true;
+                    error = exception.Message;
+                }
+            }
+
+            Log($"Could not load the shelter area data; fog areas are not opened or checked: {error}", "warn");
+            return null;
+        }
+
+        private ChessboardCatalog? GrowUpChessboard()
+        {
+            string error;
+            lock (SharedCatalogLock)
+            {
+                if (_chessboardCatalog is not null || _chessboardCatalogFailed)
+                    return _chessboardCatalog;
+                try
+                {
+                    return _chessboardCatalog = ChessboardCatalog.LoadDefault();
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+                {
+                    _chessboardCatalogFailed = true;
+                    error = exception.Message;
+                }
+            }
+
+            Log($"Could not load the chessboard data; fog zones are not cleared: {error}", "warn");
+            return null;
+        }
+
+        private BrokenBuildingCatalog? GrowUpBrokenBuildings()
+        {
+            string error;
+            lock (SharedCatalogLock)
+            {
+                if (_brokenBuildingCatalog is not null || _brokenBuildingCatalogFailed)
+                    return _brokenBuildingCatalog;
+                try
+                {
+                    return _brokenBuildingCatalog = BrokenBuildingCatalog.LoadDefault();
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+                {
+                    _brokenBuildingCatalogFailed = true;
+                    error = exception.Message;
+                }
+            }
+
+            Log($"Could not load the broken building data; ruins are not repaired: {error}", "warn");
+            return null;
+        }
+
+        /// <summary>Whether a listed ruin of this building type still waits for its wrench repair.</summary>
+        private bool IsUnrepairedRuinType(uint buildingType, CityInfoSnapshot snapshot)
+        {
+            var broken = GrowUpBrokenBuildings();
+            lock (_shelterLock)
+                return UnrepairedBuildings(broken, snapshot).Any(ruin => ruin.Rule.BuildingType == buildingType);
+        }
+
+        /// <summary>Ruins not yet rebuilt. Callers hold <see cref="_shelterLock"/>.</summary>
+        private IReadOnlyList<BrokenBuilding> UnrepairedBuildings(
+            BrokenBuildingCatalog? broken, CityInfoSnapshot snapshot) =>
+            broken?.Find(snapshot.NoobId, snapshot.Buildings.Concat(snapshot.UnbuiltBuildings))
+                .Where(ruin => !_rebuiltBuildingIds.Contains(ruin.Building.Id) && ruin.Building.Id <= uint.MaxValue)
+                .ToArray() ?? Array.Empty<BrokenBuilding>();
+
+        private static uint ShelterCastleLevel(CityInfoSnapshot snapshot) => snapshot.Buildings
+            .Where(building => building.Type == CityGrowthPlanner.CastleBuildingType)
+            .Select(building => building.Level)
+            .DefaultIfEmpty(0u)
+            .Max();
+
+        /// <summary>
+        /// A Headquarters level-up can change which ruins are repairable, so refusals from the old level
+        /// are cleared and the new ruins in the snapshot are sent for repair without a placement attempt.
+        /// </summary>
+        private void ReopenRuinsOnCastleLevelUp(CityInfoSnapshot snapshot)
+        {
+            var castleLevel = ShelterCastleLevel(snapshot);
+            if (castleLevel == 0)
+                return;
+
+            lock (_shelterLock)
+            {
+                var previous = _growUpObservedCastleLevel;
+                _growUpObservedCastleLevel = castleLevel;
+                if (previous == 0 || castleLevel <= previous)
+                    return;
+
+                _shelterRefused.RemoveWhere(entry =>
+                    entry.Kind is ShelterStepKind.Rebuild or ShelterStepKind.RebuildList);
+            }
+
+            Log($"Headquarters reached level {castleLevel}; re-checking ruins for repair.");
+        }
+
+        /// <summary>Building types whose only instance is a ruin in the unbuilt list; they are repaired, never placed.</summary>
+        private HashSet<uint> UnbuiltRuinTypes(CityInfoSnapshot snapshot)
+        {
+            var broken = GrowUpBrokenBuildings();
+            lock (_shelterLock)
+            {
+                return UnrepairedBuildings(broken, snapshot)
+                    .Select(ruin => ruin.Building.Type)
+                    .Where(type => snapshot.Buildings.All(building => building.Type != type))
+                    .ToHashSet();
+            }
+        }
+
+        /// <summary>
+        /// Send the next shelter-opening request, one at a time: claim a finished
+        /// city task, pay a resource-priced one, collect a chessboard gift box,
+        /// activate or repair a building, clear a chessboard fog zone, walk
+        /// the chessboard (winning its KS battles), clear ruins, or record the guide
+        /// step of the next fog area. Returns true while GrowUP should wait for the server.
+        /// </summary>
+        private bool TryAdvanceShelterAreas(
+            GameClient game, CityInfoSnapshot snapshot, CityResourceBalances balances)
+        {
+            if (!IsLinkOpen(game))
+                return false;
+            var areas = GrowUpShelterAreas();
+            var chess = GrowUpChessboard();
+            var broken = GrowUpBrokenBuildings();
+            if (areas is null && chess is null && broken is null)
+                return false;
+
+            HeroRecord[] heroes;
+            lock (_bountyLock)
+                heroes = _heroes.ToArray();
+
+            PendingShelterStep? timedOut = null;
+            PendingShelterStep? next = null;
+            var waiting = false;
+            lock (_shelterLock)
+            {
+                if (_shelterPending is { } pending)
+                {
+                    if (Monotonic.Now - pending.SentAt < 15)
+                    {
+                        waiting = true;
+                    }
+                    else
+                    {
+                        _shelterRefused.Add((pending.Kind, pending.Id));
+                        _shelterPending = null;
+                        timedOut = pending;
+                    }
+                }
+
+                if (!waiting && NextShelterStep(areas, chess, broken, snapshot, balances, heroes) is { } step)
+                    _shelterPending = next = step;
+            }
+
+            if (timedOut is not null)
+                Log($"No {(timedOut.Kind == ShelterStepKind.RuinClear ? "task status update" : "reply")} " +
+                    $"arrived for {Describe(timedOut)}; it will not be retried in this session.", "warn");
+            if (waiting)
+            {
+                ScheduleGrowUp(5);
+                return true;
+            }
+
+            if (next is null)
+            {
+                ReportShelterIdle(areas, chess, broken, snapshot, balances, heroes.Length > 0);
+                return false;
+            }
+
+            try
+            {
+                game.SendPaced(next.Kind switch
+                {
+                    ShelterStepKind.FogRecord => Protocol.BuildNoviceRecord(next.Id),
+                    ShelterStepKind.TaskCost => Protocol.BuildTaskCityCostRequest(next.Id),
+                    ShelterStepKind.ZoneClear => Protocol.BuildChessBoardClearZoneRequest(next.Id),
+                    ShelterStepKind.ChessFunction => Protocol.BuildChessBoardFinishFuncRequest(next.CellId, next.Id),
+                    ShelterStepKind.RuinClear => Protocol.BuildTaskClientActionCompleteRequest(next.Id),
+                    ShelterStepKind.KsStageInfo => Protocol.BuildNewbieKsBattleStageInfoRequest(),
+                    ShelterStepKind.KsFight => Protocol.BuildNewbieKsBattleFightStageRequest(next.Id, next.Formation!),
+                    ShelterStepKind.BoxClaim => Protocol.BuildChessBoardClaimBoxRewardRequest(next.Id),
+                    ShelterStepKind.Activate => Protocol.BuildCityActivateBuildingRequest(next.Id),
+                    ShelterStepKind.RebuildList => Protocol.BuildAllRebuildingRequest(),
+                    ShelterStepKind.Rebuild => Protocol.BuildRebuildingRequest(next.Id),
+                    _ => Protocol.BuildTaskCityTaskAwardRequest(next.Id)
+                });
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+            {
+                lock (_shelterLock)
+                    _shelterPending = null;
+                Log($"Could not send {Describe(next)}: {exception.Message}", "warn");
+                ScheduleGrowUp(10);
+                return true;
+            }
+
+            Log($"GrowUP opening the shelter: sent {Describe(next)} as {ShelterRequestName(next.Kind)}.");
+            ScheduleGrowUp(5);
+            return true;
+        }
+
+        private static string ShelterRequestName(ShelterStepKind kind) => kind switch
+        {
+            ShelterStepKind.FogRecord => "MsgCL2GSNoviceRecordRequest 0x2C96",
+            ShelterStepKind.TaskCost => "MsgCL2GSTaskCityCostRequest 0x30C3",
+            ShelterStepKind.ZoneClear => "MsgCL2GSNewbieChessBoardClearZoneRequest 0x33A1",
+            ShelterStepKind.ChessFunction => "MsgCL2GSNewbieChessBoardFinishFuncRequest 0x339E",
+            ShelterStepKind.RuinClear => "MsgCL2GSTaskClientActionCompleteRequest 0x2C54",
+            ShelterStepKind.KsStageInfo => "MsgCL2GSNewbieKsBattleStageInfoRequest 0x3ADD",
+            ShelterStepKind.KsFight => "MsgCL2GSNewbieKsBattleFightStageRequest 0x3ADF",
+            ShelterStepKind.BoxClaim => "MsgCL2GSNewbieChessBoardClaimBoxRewardRequest 0x3BBF",
+            ShelterStepKind.Activate => "MsgCL2GSCityActivateBuildingRequest 0x2739",
+            ShelterStepKind.RebuildList => "MsgCL2GSAllRebuildingRequest 0x3B21",
+            ShelterStepKind.Rebuild => "MsgCL2GSRebuildingRequest 0x3B1F",
+            _ => "TaskCityTaskAwardRequest 0x2C5A"
+        };
+
+        private static string ShelterReplyName(ShelterStepKind kind) => kind switch
+        {
+            ShelterStepKind.FogRecord => "NoviceRecordReply 0x2C97",
+            ShelterStepKind.TaskCost => "TaskCityCostReply 0x30C4",
+            ShelterStepKind.ZoneClear => "NewbieChessBoardClearZoneReply 0x33A2",
+            ShelterStepKind.ChessFunction => "NewbieChessBoardFinishFuncReply 0x339F",
+            ShelterStepKind.KsStageInfo => "NewbieKsBattleStageInfoReply 0x3ADE",
+            ShelterStepKind.KsFight => "NewbieKsBattleFightStageReply 0x3AE0",
+            ShelterStepKind.BoxClaim => "NewbieChessBoardClaimBoxRewardReply 0x3BC0",
+            ShelterStepKind.Activate => "CityActivateBuildingReply 0x273A",
+            ShelterStepKind.RebuildList => "AllRebuildingReply 0x3B22",
+            ShelterStepKind.Rebuild => "RebuildingReply 0x3B20",
+            _ => "TaskCityTaskAwardReply 0x2C5B"
+        };
+
+        /// <summary>
+        /// Explains, at most once a minute, why no shelter step was sent, so the
+        /// account log shows what the automation saw instead of staying silent.
+        /// </summary>
+        private void ReportShelterIdle(
+            ShelterAreaCatalog? areas, ChessboardCatalog? chess, BrokenBuildingCatalog? broken,
+            CityInfoSnapshot snapshot, CityResourceBalances balances, bool hasHeroes)
+        {
+            var now = Monotonic.Now;
+            if (now - _shelterLastIdleReport < 60)
+                return;
+            _shelterLastIdleReport = now;
+
+            var castleLevel = ShelterCastleLevel(snapshot);
+            var noobId = snapshot.NoobId;
+            string guideState;
+            int claimable, payable;
+            string nextFog;
+            string? chessState = null;
+            string[] ruins;
+            int boxes;
+            lock (_shelterLock)
+            {
+                boxes = _chessBoxes.Count;
+                ruins = UnrepairedBuildings(broken, snapshot)
+                    .Select(ruin => $"{GrowUpBuildingName(ruin.Building.Type)} (id {ruin.Building.Id}): " +
+                        (_shelterRefused.Contains((ShelterStepKind.Rebuild, (uint)ruin.Building.Id))
+                            ? "refused by the server"
+                            : BrokenBuildingCatalog.Blocker(ruin.Rule, castleLevel, _recordedGuideIds, _chessZones, balances)
+                                is { } need ? $"needs {need}" : "ready"))
+                    .ToArray();
+                guideState = _recordedGuidesKnown
+                    ? $"{_recordedGuideIds.Count} received from the login notice"
+                    : "login notice NOT received (fog steps stay blocked)";
+                claimable = _cityTaskStatuses.Count(pair =>
+                    pair.Value == Protocol.TaskStatusAward && !_shelterRefused.Contains((ShelterStepKind.TaskClaim, pair.Key)));
+                payable = _cityTaskStatuses.Count(pair =>
+                    pair.Value == Protocol.TaskStatusExecute && !_shelterRefused.Contains((ShelterStepKind.TaskCost, pair.Key)));
+                var fog = areas is not null && _recordedGuidesKnown
+                    ? areas.NextFogToOpen(noobId, new HashSet<uint>(_recordedGuideIds),
+                        guideStep => _shelterRefused.Contains((ShelterStepKind.FogRecord, guideStep)))
+                    : null;
+                nextFog = fog is null ? "none" : $"fog {fog.Id} (guide step {fog.GuideStep})";
+                if (chess is not null && chess.HasBoard(noobId))
+                    chessState = DescribeChessboard(chess, noobId, hasHeroes);
+            }
+
+            var noobState = areas?.KnowsNoobId(noobId) == true ? "known" : "NOT in the fog catalog";
+            Log($"Shelter check: NoobId {noobId} ({noobState}), castle level {castleLevel}, " +
+                $"recorded fog steps: {guideState}, city tasks ready to claim: {claimable}, " +
+                $"ready to pay: {payable}, next fog to open: {nextFog}. Nothing to send now.");
+            if (chessState is not null)
+                Log(chessState);
+            if (ruins.Length > 0 || boxes > 0)
+                Log($"Shelter ruins still broken: {ruins.Length}" +
+                    (ruins.Length == 0 ? string.Empty : $" [{string.Join("; ", ruins)}]") +
+                    $"; gift boxes left on the map: {boxes}.");
+        }
+
+        /// <summary>Callers hold <see cref="_shelterLock"/>.</summary>
+        private string DescribeChessboard(ChessboardCatalog chess, uint noobId, bool hasHeroes)
+        {
+            var zones = _chessZonesKnown
+                ? $"cleared zones [{string.Join(", ", _chessZones.Order())}]"
+                : "ZoneInfoNotice NOT received";
+            var ruins = _cityTaskStatuses.Count(pair =>
+                pair.Value == Protocol.TaskStatusExecute && chess.IsCleanTask(pair.Key));
+            if (_chessCellId == 0)
+                return $"Chessboard fog: CurCellNotice NOT received, so no cell or zone is touched; {zones}, " +
+                       $"ruin tasks in progress: {ruins}.";
+
+            var step = chess.CurrentStep(noobId, _chessCellId, _chessCompleted);
+            var ksStage = step is null ? 0 : chess.KsStageOf(step.FunctionId);
+            var cell = step is null
+                ? $"cell {_chessCellId}: no unfinished function known"
+                : $"cell {step.CellId} waits on function {step.FunctionId} " +
+                  $"({ChessboardCatalog.FunctionTypeName(step.Type)}" +
+                  (ksStage == 0 ? ")" : $", stage {ksStage})") +
+                  (_shelterRefused.Contains((ShelterStepKind.ChessFunction, step.FunctionId)) ||
+                   _shelterRefused.Contains((ShelterStepKind.KsFight, ksStage))
+                      ? ", refused by the server"
+                      : ChessboardCatalog.CanFinishDirectly(step.Type) ? string.Empty
+                      : ksStage == 0 ? ", complete it in the game"
+                      : hasHeroes ? string.Empty : ", waiting for the hero roster");
+            var zone = chess.NextZone(noobId, _chessCellId, _chessCompleted, _chessZones);
+            var zoneState = zone is null
+                ? "every zone is cleared"
+                : $"next zone {zone.ZoneId} " +
+                  (_shelterRefused.Contains((ShelterStepKind.ZoneClear, zone.ZoneId))
+                      ? "was refused by the server"
+                      : $"waits for function {zone.ConditionFunctionId}");
+            return $"Chessboard fog: {cell}; {zones}; {zoneState}; ruin tasks in progress: {ruins}.";
+        }
+
+        private PendingShelterStep? NextShelterStep(
+            ShelterAreaCatalog? areas, ChessboardCatalog? chess, BrokenBuildingCatalog? broken,
+            CityInfoSnapshot snapshot, CityResourceBalances balances, IReadOnlyList<HeroRecord> heroes)
+        {
+            var noobId = snapshot.NoobId;
+            uint FirstTask(ShelterStepKind kind, uint status, Func<uint, bool> eligible) => _cityTaskStatuses
+                .Where(pair => pair.Value == status && !_shelterRefused.Contains((kind, pair.Key)) && eligible(pair.Key))
+                .Select(pair => pair.Key)
+                .Order()
+                .FirstOrDefault();
+
+            var claim = FirstTask(ShelterStepKind.TaskClaim, Protocol.TaskStatusAward, _ => true);
+            if (claim != 0)
+                return new PendingShelterStep(ShelterStepKind.TaskClaim, claim, Monotonic.Now);
+
+            var pay = FirstTask(ShelterStepKind.TaskCost, Protocol.TaskStatusExecute, taskId =>
+                areas?.CostOf(taskId) is { } cost && cost
+                    .GroupBy(requirement => (requirement.Type, requirement.Id))
+                    .All(group => group.Aggregate(0UL, (sum, requirement) => sum + requirement.Amount)
+                                  <= balances.Get(group.Key.Type, group.Key.Id)));
+            if (pay != 0)
+                return new PendingShelterStep(ShelterStepKind.TaskCost, pay, Monotonic.Now);
+
+            var box = _chessBoxes.Values
+                .Where(entry => (entry.ZoneId == 0 || !_chessZonesKnown || _chessZones.Contains(entry.ZoneId)) &&
+                                !_shelterRefused.Contains((ShelterStepKind.BoxClaim, entry.BoxId)))
+                .OrderBy(entry => entry.BoxId)
+                .FirstOrDefault();
+            if (box is not null)
+                return new PendingShelterStep(ShelterStepKind.BoxClaim, box.BoxId, Monotonic.Now);
+
+            var waiting = snapshot.Buildings.Concat(snapshot.UnbuiltBuildings)
+                .FirstOrDefault(building =>
+                    building.Status == Protocol.BuildingStatusWaitActive && building.Id <= uint.MaxValue &&
+                    !_shelterRefused.Contains((ShelterStepKind.Activate, (uint)building.Id)));
+            if (waiting is not null)
+            {
+                return new PendingShelterStep(ShelterStepKind.Activate, (uint)waiting.Id, Monotonic.Now,
+                    Label: GrowUpBuildingName(waiting.Type));
+            }
+
+            var ruins = UnrepairedBuildings(broken, snapshot);
+            if (ruins.Count > 0)
+            {
+                // The rebuilt list tells which ruins were already repaired; without a reply the server still decides.
+                if (!_rebuildListKnown && !_shelterRefused.Contains((ShelterStepKind.RebuildList, noobId)))
+                    return new PendingShelterStep(ShelterStepKind.RebuildList, noobId, Monotonic.Now);
+
+                var castleLevel = ShelterCastleLevel(snapshot);
+                var repair = ruins.FirstOrDefault(ruin =>
+                    !_shelterRefused.Contains((ShelterStepKind.Rebuild, (uint)ruin.Building.Id)) &&
+                    BrokenBuildingCatalog.Blocker(
+                        ruin.Rule, castleLevel, _recordedGuideIds, _chessZones, balances) is null);
+                if (repair is not null)
+                {
+                    return new PendingShelterStep(ShelterStepKind.Rebuild, (uint)repair.Building.Id, Monotonic.Now,
+                        Label: GrowUpBuildingName(repair.Building.Type));
+                }
+            }
+
+            if (chess is not null && chess.HasBoard(noobId))
+            {
+                if (_chessCellId != 0)
+                {
+                    if (chess.NextZone(noobId, _chessCellId, _chessCompleted, _chessZones) is { ConditionMet: true } zone &&
+                        !_shelterRefused.Contains((ShelterStepKind.ZoneClear, zone.ZoneId)))
+                    {
+                        return new PendingShelterStep(ShelterStepKind.ZoneClear, zone.ZoneId, Monotonic.Now);
+                    }
+
+                    if (chess.CurrentStep(noobId, _chessCellId, _chessCompleted) is { } cell &&
+                        !_shelterRefused.Contains((ShelterStepKind.ChessFunction, cell.FunctionId)))
+                    {
+                        var ksStage = chess.KsStageOf(cell.FunctionId);
+                        if (ChessboardCatalog.CanFinishDirectly(cell.Type) || _ksClearedStages.Contains(ksStage))
+                        {
+                            return new PendingShelterStep(
+                                ShelterStepKind.ChessFunction, cell.FunctionId, Monotonic.Now, cell.CellId);
+                        }
+
+                        if (ksStage != 0 && NextKsBattleStep(ksStage, heroes) is { } battle)
+                            return battle;
+                    }
+                }
+
+                var ruin = FirstTask(ShelterStepKind.RuinClear, Protocol.TaskStatusExecute, chess.IsCleanTask);
+                if (ruin != 0)
+                    return new PendingShelterStep(ShelterStepKind.RuinClear, ruin, Monotonic.Now);
+            }
+
+            // Without the login notice every recorded step is unknown, so nothing is guessed.
+            if (areas is not null && _recordedGuidesKnown && areas.NextFogToOpen(noobId, _recordedGuideIds,
+                    guideStep => _shelterRefused.Contains((ShelterStepKind.FogRecord, guideStep))) is { } fog)
+            {
+                return new PendingShelterStep(ShelterStepKind.FogRecord, fog.GuideStep, Monotonic.Now);
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Ask for the KS battle progress first (a stage already won needs no new
+        /// battle), then report a victory with owned heroes. Callers hold <see cref="_shelterLock"/>.
+        /// </summary>
+        private PendingShelterStep? NextKsBattleStep(uint stageId, IReadOnlyList<HeroRecord> heroes)
+        {
+            if (_shelterRefused.Contains((ShelterStepKind.KsFight, stageId)))
+                return null;
+            if (!_ksStageInfoKnown && !_shelterRefused.Contains((ShelterStepKind.KsStageInfo, stageId)))
+                return new PendingShelterStep(ShelterStepKind.KsStageInfo, stageId, Monotonic.Now);
+
+            var formations = ChessboardCatalog.KsFormations(heroes, _ksSavedFormation);
+            var attempt = _ksFightAttempts.GetValueOrDefault(stageId);
+            return attempt < formations.Count
+                ? new PendingShelterStep(ShelterStepKind.KsFight, stageId, Monotonic.Now,
+                    Formation: formations[attempt], LastAttempt: attempt == formations.Count - 1)
+                : null;
+        }
+
+        private static string DescribeFormation(IReadOnlyDictionary<uint, uint> formation) =>
+            string.Join(", ", formation.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value}"));
+
+        private static string Describe(PendingShelterStep step) => step.Kind switch
+        {
+            ShelterStepKind.KsStageInfo => $"the KS battle progress query for stage {step.Id}",
+            ShelterStepKind.KsFight => $"the victory in KS battle stage {step.Id} " +
+                                       $"with heroes [{DescribeFormation(step.Formation!)}]",
+            ShelterStepKind.FogRecord => $"the fog guide step {step.Id}",
+            ShelterStepKind.TaskCost => $"the resource payment of city task {step.Id}",
+            ShelterStepKind.ZoneClear => $"the clearing of fog zone {step.Id}",
+            ShelterStepKind.ChessFunction => $"chessboard function {step.Id}" +
+                                             (step.CellId == 0 ? string.Empty : $" on cell {step.CellId}"),
+            ShelterStepKind.RuinClear => $"the ruin clearing of city task {step.Id}",
+            ShelterStepKind.BoxClaim => $"the claim of gift box {step.Id}",
+            ShelterStepKind.Activate => $"the activation of {step.Label} (building {step.Id})",
+            ShelterStepKind.RebuildList => "the rebuilt building list query",
+            ShelterStepKind.Rebuild => $"the repair of ruined {step.Label} (building {step.Id})",
+            _ => $"the reward claim of city task {step.Id}"
+        };
+
+        private void HandleShelterStepReply(ShelterStepKind kind, byte[] body)
+        {
+            ShelterStepReply reply;
+            try
+            {
+                reply = kind switch
+                {
+                    ShelterStepKind.FogRecord => Protocol.ParseNoviceRecordReply(body),
+                    ShelterStepKind.TaskCost => Protocol.ParseTaskCityCostReply(body),
+                    ShelterStepKind.ZoneClear => Protocol.ParseChessBoardClearZoneReply(body),
+                    ShelterStepKind.ChessFunction => Protocol.ParseChessBoardFinishFuncReply(body),
+                    ShelterStepKind.KsFight => Protocol.ParseNewbieKsBattleFightStageReply(body),
+                    ShelterStepKind.Activate => Protocol.ParseCityActivateBuildingReply(body),
+                    ShelterStepKind.Rebuild => Protocol.ParseRebuildingReply(body),
+                    _ => Protocol.ParseTaskCityTaskAwardReply(body)
+                };
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode a shelter opening reply: {exception.Message}", "warn");
+                return;
+            }
+
+            PendingShelterStep? matched = null;
+            lock (_shelterLock)
+            {
+                if (_shelterPending is { } pending && pending.Kind == kind &&
+                    (pending.Id == reply.Id || (reply.Id == 0 && reply.ErrorCode != 0)))
+                {
+                    matched = pending;
+                    _shelterPending = null;
+                    if (reply.ErrorCode != 0)
+                    {
+                        if (kind == ShelterStepKind.KsFight && !pending.LastAttempt)
+                            _ksFightAttempts[pending.Id] = _ksFightAttempts.GetValueOrDefault(pending.Id) + 1;
+                        else
+                            _shelterRefused.Add((kind, pending.Id));
+                    }
+                }
+
+                if (kind == ShelterStepKind.Rebuild && reply.Id != 0 &&
+                    (reply.ErrorCode == 0 || reply.ErrorCode == Protocol.ErrorAlreadyRebuilt))
+                {
+                    _rebuiltBuildingIds.Add(reply.Id);
+                }
+                else if (reply.ErrorCode == 0 && reply.Id != 0)
+                {
+                    if (kind == ShelterStepKind.Activate)
+                        _shelterRefused.Add((kind, reply.Id)); // not resent while the city list is still stale
+                    else if (kind == ShelterStepKind.FogRecord)
+                        _recordedGuideIds.Add(reply.Id);
+                    else if (kind == ShelterStepKind.TaskCost)
+                        _cityTaskStatuses[reply.Id] = Protocol.TaskStatusAward;
+                    else if (kind == ShelterStepKind.ZoneClear)
+                        _chessZones.Add(reply.Id);
+                    else if (kind == ShelterStepKind.ChessFunction)
+                        _chessCompleted.Add(reply.Id);
+                    else if (kind == ShelterStepKind.KsFight)
+                        _ksClearedStages.Add(reply.Id);
+                    else
+                        _cityTaskStatuses.Remove(reply.Id);
+                }
+            }
+
+            if (matched is null)
+            {
+                Log($"{ShelterReplyName(kind)} for id {reply.Id} (error {reply.ErrorCode}) matches no pending request; " +
+                    (reply.ErrorCode == 0 && reply.Id != 0 ? "recorded as done." : "ignored."), "warn");
+                return;
+            }
+
+            if (reply.ErrorCode != 0)
+            {
+                Log($"The server rejected {Describe(matched)}: {ShelterReplyName(kind)}, error {reply.ErrorCode}." +
+                    (kind == ShelterStepKind.KsFight && !matched.LastAttempt
+                        ? " Another formation will be tried."
+                        : string.Empty), "warn");
+            }
+            else
+            {
+                Log($"The server accepted {Describe(matched)}: {ShelterReplyName(kind)}, error 0.");
+                RequestCityInfo(force: true);
+            }
+
+            ScheduleGrowUp(0.5);
+        }
+
+        private void HandleKsBattleStageInfoReply(byte[] body)
+        {
+            KsBattleStageInfo info;
+            try
+            {
+                info = Protocol.ParseNewbieKsBattleStageInfoReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the KS battle progress: {exception.Message}", "warn");
+                return;
+            }
+
+            var requested = false;
+            lock (_shelterLock)
+            {
+                if (_shelterPending is { Kind: ShelterStepKind.KsStageInfo } pending)
+                {
+                    requested = true;
+                    _shelterPending = null;
+                    if (info.ErrorCode != 0)
+                        _shelterRefused.Add((pending.Kind, pending.Id));
+                }
+
+                if (info.ErrorCode == 0)
+                {
+                    _ksStageInfoKnown = true;
+                    _ksClearedStages.UnionWith(info.ClearedStages.Where(stage => stage != 0));
+                    _ksSavedFormation.Clear();
+                    foreach (var (position, heroId) in info.LastFormation)
+                        _ksSavedFormation[position] = heroId;
+                }
+            }
+
+            var name = ShelterReplyName(ShelterStepKind.KsStageInfo);
+            if (info.ErrorCode != 0)
+                Log($"The server rejected the KS battle progress query: {name}, error {info.ErrorCode}.", "warn");
+            else
+                Log($"KS battle progress ({name}): {info.ClearedStages.Count} cleared stage(s), " +
+                    $"saved formation [{DescribeFormation(info.LastFormation)}].");
+
+            if (requested)
+                ScheduleGrowUp(0.5);
+        }
+
+        private void HandleAllRebuildingReply(byte[] body)
+        {
+            CityRebuildingList list;
+            try
+            {
+                list = Protocol.ParseAllRebuildingReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the rebuilt building list: {exception.Message}", "warn");
+                return;
+            }
+
+            var requested = false;
+            lock (_shelterLock)
+            {
+                if (_shelterPending is { Kind: ShelterStepKind.RebuildList } pending)
+                {
+                    requested = true;
+                    _shelterPending = null;
+                    if (list.ErrorCode != 0)
+                        _shelterRefused.Add((pending.Kind, pending.Id));
+                }
+
+                if (list.ErrorCode == 0)
+                {
+                    _rebuildListKnown = true;
+                    _rebuiltBuildingIds.UnionWith(list.BuildingIds);
+                }
+            }
+
+            var name = ShelterReplyName(ShelterStepKind.RebuildList);
+            if (list.ErrorCode != 0)
+                Log($"The server rejected the rebuilt building list query: {name}, error {list.ErrorCode}.", "warn");
+            else
+                Log($"Rebuilt shelter buildings ({name}): {list.BuildingIds.Count}.");
+
+            if (requested)
+                ScheduleGrowUp(0.5);
+        }
+
+        private void HandleRebuildingInfoNotice(byte[] body)
+        {
+            try
+            {
+                if (Protocol.ParseRebuildingInfoNotice(body) is not { } buildingId)
+                    return;
+                lock (_shelterLock)
+                    _rebuiltBuildingIds.Add(buildingId);
+                Log($"RebuildingInfoNotice (0x3B23): building {buildingId} is rebuilt.");
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode a rebuilding notice: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleChessBoardBoxInfoNotice(byte[] body)
+        {
+            try
+            {
+                var boxes = Protocol.ParseChessBoardBoxInfoNotice(body);
+                lock (_shelterLock)
+                {
+                    _chessBoxes.Clear();
+                    foreach (var box in boxes)
+                        _chessBoxes[box.BoxId] = box;
+                }
+
+                Log($"Chessboard BoxInfoNotice (0x3BBE): {boxes.Count} gift box(es) on the map" +
+                    (boxes.Count == 0
+                        ? "."
+                        : $" [{string.Join(", ", boxes.Select(box => $"{box.BoxId} in zone {box.ZoneId}"))}]."));
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the chessboard gift boxes: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleChessBoardBoxClaimReply(byte[] body)
+        {
+            ChessBoardBoxClaimResult result;
+            try
+            {
+                result = Protocol.ParseChessBoardClaimBoxRewardReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode a gift box reply: {exception.Message}", "warn");
+                return;
+            }
+
+            var requested = false;
+            lock (_shelterLock)
+            {
+                if (_shelterPending is { Kind: ShelterStepKind.BoxClaim } pending &&
+                    (pending.Id == result.BoxId || (result.BoxId == 0 && result.ErrorCode != 0)))
+                {
+                    requested = true;
+                    _shelterPending = null;
+                    if (result.ErrorCode != 0)
+                        _shelterRefused.Add((pending.Kind, pending.Id));
+                }
+
+                if (result.ErrorCode == 0)
+                    _chessBoxes.Remove(result.BoxId);
+            }
+
+            var name = ShelterReplyName(ShelterStepKind.BoxClaim);
+            if (result.ErrorCode != 0)
+            {
+                Log($"The server rejected the claim of gift box {result.BoxId}: {name}, error {result.ErrorCode}.",
+                    "warn");
+            }
+            else
+            {
+                var rewards = string.Join(", ", result.Resources.Select(reward =>
+                    reward.ResType == CityResourceBalances.BaseResourceType
+                        ? $"{reward.Value} {ResourceName(reward.SubType)}"
+                        : $"{reward.Value} x item {reward.ResType}/{reward.SubType}"));
+                Log($"Collected gift box {result.BoxId} ({name})" +
+                    (rewards.Length == 0 ? "." : $": {rewards}."));
+            }
+
+            if (requested)
+                ScheduleGrowUp(0.5);
+        }
+
+        private void HandleNoviceRecordNotice(byte[] body)
+        {
+            try
+            {
+                var guideIds = Protocol.ParsePlayerAllNoviceRecordNotice(body);
+                lock (_shelterLock)
+                {
+                    _recordedGuideIds.Clear();
+                    _recordedGuideIds.UnionWith(guideIds);
+                    _recordedGuidesKnown = true;
+                }
+
+                var sample = string.Join(", ", guideIds.Take(8));
+                Log($"Login notice PlayerAllNoviceRecord (0x2C98): {guideIds.Count} recorded fog guide step(s)" +
+                    (guideIds.Count > 0 ? $", first: {sample}." : "."));
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the recorded guide steps: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleCityTaskInfo(byte[] body)
+        {
+            try
+            {
+                var tasks = Protocol.ParseTaskInfoCityTasks(body);
+                lock (_shelterLock)
+                {
+                    _cityTaskStatuses.Clear();
+                    foreach (var task in tasks)
+                        _cityTaskStatuses[task.TaskId] = task.Status;
+                }
+
+                var claimable = tasks.Count(task => task.Status == Protocol.TaskStatusAward);
+                var payable = tasks.Count(task => task.Status == Protocol.TaskStatusExecute);
+                Log($"City tasks TaskInfoReply (0x27FB): {tasks.Count} task(s), ready to claim {claimable}, " +
+                    $"ready to pay {payable}.");
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the city tasks: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleCityTaskUpdate(byte[] body)
+        {
+            try
+            {
+                if (Protocol.ParseTaskCityTaskUpdateNotice(body) is not { } task)
+                    return;
+                var ruinDone = false;
+                lock (_shelterLock)
+                {
+                    _cityTaskStatuses[task.TaskId] = task.Status;
+                    if (_shelterPending is { Kind: ShelterStepKind.RuinClear } pending &&
+                        pending.Id == task.TaskId && task.Status != Protocol.TaskStatusExecute)
+                    {
+                        _shelterPending = null;
+                        ruinDone = true;
+                    }
+                }
+
+                Log($"City task update (0x2C59): task {task.TaskId} now status {task.Status}.");
+                if (ruinDone)
+                {
+                    Log($"The server accepted the ruin clearing of city task {task.TaskId}.");
+                    ScheduleGrowUp(0.5);
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode a city task update: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleChessBoardCurCellNotice(byte[] body)
+        {
+            try
+            {
+                var cell = Protocol.ParseChessBoardCurCellNotice(body);
+                lock (_shelterLock)
+                {
+                    _chessCellId = cell.CellId;
+                    _chessCompleted.Clear();
+                    _chessCompleted.UnionWith(cell.CompletedFunctionIds);
+                }
+
+                Log($"Chessboard CurCellNotice (0x339D): current cell {cell.CellId}, " +
+                    $"completed functions [{string.Join(", ", cell.CompletedFunctionIds)}].");
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the chessboard cell: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleChessBoardZoneInfoNotice(byte[] body)
+        {
+            try
+            {
+                var zones = Protocol.ParseChessBoardZoneInfoNotice(body);
+                lock (_shelterLock)
+                {
+                    _chessZones.Clear();
+                    _chessZones.UnionWith(zones);
+                    _chessZonesKnown = true;
+                }
+
+                Log($"Chessboard ZoneInfoNotice (0x33A0): {zones.Count} cleared fog zone(s) [{string.Join(", ", zones)}].");
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the cleared fog zones: {exception.Message}", "warn");
+            }
+        }
+
+        private void ResetShelterState()
+        {
+            lock (_shelterLock)
+            {
+                _recordedGuideIds.Clear();
+                _recordedGuidesKnown = false;
+                _chessCellId = 0;
+                _chessCompleted.Clear();
+                _chessZones.Clear();
+                _chessZonesKnown = false;
+                _chessBoxes.Clear();
+                _rebuiltBuildingIds.Clear();
+                _rebuildListKnown = false;
+                _growUpObservedCastleLevel = 0;
+                _ksStageInfoKnown = false;
+                _ksClearedStages.Clear();
+                _ksSavedFormation.Clear();
+                _ksFightAttempts.Clear();
+                _cityTaskStatuses.Clear();
+                _shelterRefused.Clear();
+                _shelterPending = null;
+                _shelterLastIdleReport = 0;
+            }
+        }
+
         private static string ResourceName(uint subType)
         {
             if (subType == Protocol.FoodSubType) return "Food";
@@ -4359,6 +5867,709 @@ public sealed class BackendService : IDisposable
         // the pending awards or straight to the bag), GetBagRes moves the
         // pending awards into the bag, and Uplev raises the Refinery level.
         // Exactly one request is in flight at a time.
+        private void StartAutoTrain(uint count)
+        {
+            if (_game is null)
+            {
+                EmitAutoTrainState(false, "disconnected", "Connect this account before starting automatic troop training.");
+                return;
+            }
+
+            CityInfoSnapshot? city;
+            lock (_cityGrowthLock)
+                city = _citySnapshot;
+            if (city is not { CityKnown: true })
+                RequestCityInfo(force: true);
+
+            lock (_autoTrainLock)
+            {
+                _autoTrainCount = count;
+                _autoTrainEnabled = true;
+                ResetAutoTrainProgress();
+                _autoTrainNextCityRefreshAt = Monotonic.Now + 30;
+                foreach (var barrack in GetAutoTrainBarracks(city))
+                    _autoTrainNextActionAt[barrack.Id] = Monotonic.Now;
+            }
+
+            EnsureAutoTrainWorker();
+            var batchDescription = count == 0 ? "automatic HQ/resource-based" : count.ToString("N0");
+            EmitAutoTrainState(true, "started", $"Automatic troop training started; batch size is {batchDescription} per barrack.");
+            Log($"Automatic troop training started (batch size {batchDescription}).");
+        }
+
+        private void StopAutoTrain(string message, bool report)
+        {
+            bool wasEnabled;
+            lock (_autoTrainLock)
+            {
+                wasEnabled = _autoTrainEnabled;
+                _autoTrainEnabled = false;
+                ResetAutoTrainProgress();
+            }
+
+            if (report || wasEnabled)
+            {
+                EmitAutoTrainState(false, report ? "stopped" : "disconnected", message);
+                Log(message);
+            }
+        }
+
+        private void EnsureAutoTrainWorker()
+        {
+            if (_shutdown)
+            {
+                _autoTrainWorkerStop = true;
+                return;
+            }
+
+            _autoTrainWorkerStop = false;
+            if (_autoTrainWorker is { IsAlive: true })
+                return;
+            _autoTrainWorker = new Thread(AutoTrainLoop) { IsBackground = true, Name = $"auto-train-{Id}" };
+            _autoTrainWorker.Start();
+        }
+
+        private void AutoTrainLoop()
+        {
+            while (!_autoTrainWorkerStop)
+            {
+                _workerWake.Reset();
+                try
+                {
+                    AutoTrainTick();
+                }
+                catch (Exception exception)
+                {
+                    Log($"Automatic troop training tick failed: {exception.Message}", "warn");
+                }
+
+                _workerWake.Wait(500);
+            }
+        }
+
+        private void AutoTrainTick()
+        {
+            if (!_autoTrainEnabled || _game is null)
+                return;
+
+            var now = Monotonic.Now;
+            var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            CityInfoSnapshot? city;
+            lock (_cityGrowthLock)
+                city = _citySnapshot;
+            var barracks = GetAutoTrainBarracks(city);
+            if (barracks.Count == 0)
+            {
+                SetAutoTrainStall("waiting_barracks",
+                    "Automatic training is waiting for barracks (types 1034-1037) to appear in city data; rechecking every 30 seconds.");
+                if (now >= _autoTrainNextCityRefreshAt)
+                {
+                    RequestCityInfo(force: true);
+                    _autoTrainNextCityRefreshAt = now + 30;
+                }
+                return;
+            }
+
+            bool barracksResumed;
+            lock (_autoTrainLock)
+            {
+                barracksResumed = _autoTrainStall?.Status == "waiting_barracks";
+                if (barracksResumed)
+                    _autoTrainStall = null;
+            }
+            if (barracksResumed)
+            {
+                Log("Automatic training resumed: barracks found in city data.");
+                EmitAutoTrainState(true, "started", "Barracks found; automatic troop training resumed.");
+            }
+
+            uint selectedBarrack = 0;
+            uint selectedTroopType = 0;
+            bool collect = false;
+            lock (_autoTrainLock)
+            {
+                if (_autoTrainPending is { } pending)
+                {
+                    if (now - pending.SentAt <= AutoTrainReplyTimeoutSeconds)
+                        return;
+                    _autoTrainPending = null;
+                    _autoTrainNextActionAt[pending.BarrackId] = now + 60;
+                    Log($"Automatic training: {(pending.Collect ? "collection" : "training")} reply timed out for barrack {pending.BarrackId}; retrying in one minute.", "warn");
+                    return;
+                }
+
+                foreach (var barrack in barracks)
+                {
+                    var barrackId = barrack.Id;
+                    if (_autoTrainNextActionAt.GetValueOrDefault(barrackId) > now)
+                        continue;
+
+                    var work = _autoTrainWorks.GetValueOrDefault(barrackId);
+                    if (work is not null && work.BarrackId != barrackId)
+                        work = null;
+
+                    if (work?.WorkStatus == 2 ||
+                        (work?.WorkStatus == 1 && work.EndTime > 0 && work.EndTime <= nowUnix))
+                    {
+                        selectedBarrack = barrackId;
+                        selectedTroopType = barrack.TroopType;
+                        collect = true;
+                        break;
+                    }
+
+                    if (work?.WorkStatus == 1 && work.EndTime > nowUnix)
+                    {
+                        _autoTrainNextActionAt[barrackId] = Math.Min(
+                            now + AutoTrainCheckIntervalSeconds, now + work.EndTime - nowUnix + AutoTrainFinishGraceSeconds);
+                        continue;
+                    }
+
+                    if (work?.WorkStatus is 3 or 4)
+                    {
+                        _autoTrainNextActionAt[barrackId] = now + AutoTrainRetryIntervalSeconds;
+                        continue;
+                    }
+
+                    if (_autoTrainAcceptedWork.Contains(barrackId))
+                    {
+                        selectedBarrack = barrackId;
+                        selectedTroopType = barrack.TroopType;
+                        collect = true;
+                        break;
+                    }
+
+                    // A barracks paused after error 102 or 5804 on its basic unit is skipped for training; collection still runs.
+                    if (_autoTrainBarrackBlockedUntil.GetValueOrDefault(barrackId) > now)
+                        continue;
+
+                    selectedBarrack = barrackId;
+                    selectedTroopType = barrack.TroopType;
+                    break;
+                }
+            }
+
+            if (selectedBarrack == 0)
+                return;
+            if (collect)
+            {
+                TrySendAutoTrain(selectedBarrack, collect: true, armyId: 0);
+                return;
+            }
+
+            var candidates = AutoTrainCandidates(selectedBarrack, selectedTroopType);
+            // A verified troop is reused only while it is the preferred candidate, so tier 2 is re-probed when it is due again.
+            if (TryGetVerifiedTrainChoice(selectedBarrack) is { } verified &&
+                candidates.Count > 0 && candidates[0].Id == verified.ArmyId)
+            {
+                TrySendAutoTrain(selectedBarrack, collect: false, armyId: verified.ArmyId);
+                return;
+            }
+
+            int candidateIndex;
+            lock (_autoTrainLock)
+                candidateIndex = _autoTrainCandidateIndexes.GetValueOrDefault(selectedBarrack);
+            if (candidates.Count == 0 || candidateIndex >= candidates.Count)
+            {
+                lock (_autoTrainLock)
+                {
+                    _autoTrainCandidateIndexes[selectedBarrack] = 0;
+                    _autoTrainNextActionAt[selectedBarrack] = now + AutoTrainRetryIntervalSeconds;
+                }
+                SetAutoTrainStall("no_troop_config",
+                    $"Automatic training: no eligible troop tier is available for barrack {selectedBarrack}; rechecking in 90 seconds.");
+                return;
+            }
+
+            var candidate = candidates[candidateIndex];
+            TrySendAutoTrain(selectedBarrack, collect: false, armyId: candidate.Id);
+        }
+
+        private sealed record AutoTrainBarrack(uint Id, uint TroopType);
+
+        private static IReadOnlyList<AutoTrainBarrack> GetAutoTrainBarracks(CityInfoSnapshot? city) =>
+            city is not { CityKnown: true }
+                ? Array.Empty<AutoTrainBarrack>()
+                : city.Buildings
+                    .Where(building => AutoTrainBuildingTroopTypes.ContainsKey(building.Type) &&
+                                       building.Id is > 0 and <= uint.MaxValue)
+                    .Select(building => new AutoTrainBarrack(
+                        (uint)building.Id, AutoTrainBuildingTroopTypes[building.Type]))
+                    .OrderBy(barrack => barrack.TroopType)
+                    .ToArray();
+
+        private uint AutoTrainBarrackTroopType(uint barrackId)
+        {
+            lock (_cityGrowthLock)
+            {
+                var building = _citySnapshot?.Buildings.FirstOrDefault(item => item.Id == barrackId);
+                return building is not null && AutoTrainBuildingTroopTypes.TryGetValue(building.Type, out var troopType)
+                    ? troopType
+                    : 0;
+            }
+        }
+
+        private uint? AutoTrainBarracksLevel(uint barrackId)
+        {
+            lock (_cityGrowthLock)
+                return _citySnapshot?.Buildings.FirstOrDefault(item => item.Id == barrackId)?.Level;
+        }
+
+        // Caller must hold _autoTrainLock. A barracks upgrade raises the server limit, so the learned value is dropped.
+        private uint? GetAutoTrainCapacityLimit(uint barrackId)
+        {
+            if (!_autoTrainCapacityLimits.TryGetValue(barrackId, out var limit))
+                return null;
+            var level = AutoTrainBarracksLevel(barrackId);
+            if (level is null)
+                return null;
+            if (level == limit.BarracksLevel)
+                return limit.BatchCount;
+            _autoTrainCapacityLimits.Remove(barrackId);
+            return null;
+        }
+
+        private static bool IsAutoTrainTier2(uint troopType, uint armyId) =>
+            AutoTrainTierTroopIds.TryGetValue(troopType, out var tiers) && tiers.Tier2 == armyId;
+
+        private static bool IsAutoTrainTier1(uint troopType, uint armyId) =>
+            AutoTrainTierTroopIds.TryGetValue(troopType, out var tiers) && tiers.Tier1 == armyId;
+
+        // Tier 2 first, tier 1 as the fallback. A barracks with an unresearched tier 2 trains only tier 1 until its lock expires.
+        private IReadOnlyList<FarmTroopDefinition> AutoTrainCandidates(uint barrackId, uint troopType)
+        {
+            if (!AutoTrainTierTroopIds.TryGetValue(troopType, out var tiers))
+                return Array.Empty<FarmTroopDefinition>();
+
+            HashSet<uint> rejected;
+            bool tier1Only;
+            lock (_autoTrainLock)
+            {
+                rejected = _autoTrainRejectedArmyIds.TryGetValue(barrackId, out var rejectedIds)
+                    ? new HashSet<uint>(rejectedIds)
+                    : [];
+                var now = Monotonic.Now;
+                foreach (var (troopId, blockedUntil) in _autoTrainTroopBlockedUntil)
+                {
+                    if (blockedUntil > now)
+                        rejected.Add(troopId);
+                }
+                tier1Only = _autoTrainTier1OnlyUntilUtc.TryGetValue(barrackId, out var until) && until > DateTime.UtcNow;
+            }
+
+            var troopIds = tier1Only ? new[] { tiers.Tier1 } : new[] { tiers.Tier2, tiers.Tier1 };
+            return troopIds
+                .Where(troopId => !rejected.Contains(troopId))
+                .Select(troopId => FarmCatalog.Troop(troopId))
+                .OfType<FarmTroopDefinition>()
+                .ToArray();
+        }
+
+        // Returns the troop the server last accepted in this barrack, or null once a barracks level-up invalidates it.
+        private AutoTrainAccepted? TryGetVerifiedTrainChoice(uint barrackId)
+        {
+            lock (_autoTrainLock)
+            {
+                if (!_autoTrainAccepted.TryGetValue(barrackId, out var accepted))
+                    return null;
+                var level = AutoTrainBarracksLevel(barrackId);
+                if (level is { } current && current != accepted.BarracksLevel)
+                {
+                    _autoTrainAccepted.Remove(barrackId);
+                    return null;
+                }
+                return accepted;
+            }
+        }
+
+        private void TrySendAutoTrain(uint barrackId, bool collect, uint armyId)
+        {
+            var game = _game;
+            if (game is null)
+                return;
+
+            uint batchCount = 0;
+            if (!collect)
+            {
+                lock (_autoTrainLock)
+                    batchCount = _autoTrainCount;
+                if (batchCount == 0)
+                {
+                    PlayerBaseInfo? player;
+                    lock (_playerLock)
+                        player = _playerBase;
+                    uint headquartersLevel;
+                    lock (_cityGrowthLock)
+                        headquartersLevel = _citySnapshot?.Buildings
+                            .FirstOrDefault(building => building.Type == 1000)?.Level ?? 1;
+                    var balances = player is null
+                        ? null
+                        : new CityResourceBalances(player.Food, player.Wood, player.Steel, player.Oil);
+                    var exactBatch = balances is null
+                        ? null
+                        : FarmCatalog.MaximumAffordableTrainCount(armyId, balances);
+                    if (exactBatch is { } affordable)
+                    {
+                        batchCount = affordable;
+                    }
+                    else
+                    {
+                        batchCount = FarmCatalog.EstimatedTrainBatchCount(headquartersLevel, balances);
+                        Log($"Exact training costs are unavailable for troop {armyId}; using estimated batch {batchCount:N0} for Headquarters level {headquartersLevel}.", "warn");
+                    }
+
+                    if (batchCount == 0)
+                    {
+                        lock (_autoTrainLock)
+                            _autoTrainNextActionAt[barrackId] = Monotonic.Now + AutoTrainRetryIntervalSeconds;
+                        SetAutoTrainStall("waiting_resources",
+                            $"Not enough current resources for troop {armyId} in barrack {barrackId}; rechecking in 90 seconds.");
+                        return;
+                    }
+                }
+
+                lock (_autoTrainLock)
+                {
+                    if (_autoTrainChoices.TryGetValue(barrackId, out var choice) && choice.ArmyId == armyId)
+                        batchCount = Math.Min(batchCount, choice.BatchCount);
+                    if (GetAutoTrainCapacityLimit(barrackId) is { } capacityLimit)
+                        batchCount = Math.Min(batchCount, capacityLimit);
+                    if (_autoTrainAccepted.TryGetValue(barrackId, out var verified) && verified.ArmyId == armyId)
+                        batchCount = Math.Min(batchCount, verified.BatchCount);
+                }
+            }
+
+            byte[] request;
+            try
+            {
+                request = collect
+                    ? Protocol.BuildDealArmyRequest(barrackId)
+                    : Protocol.BuildTrainRequest(armyId, batchCount, barrackId);
+            }
+            catch (Exception exception)
+            {
+                Log($"Could not build automatic {(collect ? "collection" : "training")} request: {exception.Message}", "warn");
+                lock (_autoTrainLock)
+                    _autoTrainNextActionAt[barrackId] = Monotonic.Now + AutoTrainRetryIntervalSeconds;
+                return;
+            }
+
+            lock (_autoTrainLock)
+            {
+                if (!_autoTrainEnabled || _autoTrainPending is not null)
+                    return;
+                _autoTrainStall = null;
+                _autoTrainPending = new AutoTrainPending(barrackId, collect, armyId, batchCount, Monotonic.Now);
+            }
+
+            try
+            {
+                game.SendPaced(request);
+                EmitAutoTrainState(true, collect ? "collecting" : "training",
+                    collect ? $"Collecting completed troops from barrack {barrackId}." :
+                        $"Training troop {armyId} in barrack {barrackId}.");
+            }
+            catch (Exception exception)
+            {
+                lock (_autoTrainLock)
+                {
+                    _autoTrainPending = null;
+                    _autoTrainNextActionAt[barrackId] = Monotonic.Now + 60;
+                }
+                Log($"Could not send automatic {(collect ? "collection" : "training")} request for barrack {barrackId}: {exception.Message}", "warn");
+            }
+        }
+
+        private void HandleAutoTrainNotice(TrainWorkRecord work)
+        {
+            if (work.BarrackId == 0)
+                return;
+
+            Log($"Training work update: barrack {work.BarrackId}, troop {work.ArmyId}, count {work.Count}, status {work.WorkStatus}, end {work.EndTime}.", "debug");
+            var now = Monotonic.Now;
+            var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            lock (_autoTrainLock)
+            {
+                _autoTrainWorks[work.BarrackId] = work;
+                _autoTrainAcceptedWork.Remove(work.BarrackId);
+                _autoTrainNextActionAt[work.BarrackId] = work.WorkStatus switch
+                {
+                    0 or 2 => now,
+                    1 when work.EndTime > nowUnix => Math.Min(
+                        now + AutoTrainCheckIntervalSeconds, now + work.EndTime - nowUnix + AutoTrainFinishGraceSeconds),
+                    _ => now + AutoTrainRetryIntervalSeconds
+                };
+            }
+
+            if (work.WorkStatus == 2)
+            {
+                EmitAutoTrainState(_autoTrainEnabled, "ready", $"Troops are ready to collect from barrack {work.BarrackId}.");
+                _workerWake.Set();
+            }
+        }
+
+        private void HandleAutoTrainReply(byte[] body, bool collect)
+        {
+            int errorCode;
+            try
+            {
+                errorCode = collect ? Protocol.ParseDealArmyReply(body) : Protocol.ParseTrainReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the automatic {(collect ? "collection" : "training")} reply: {exception.Message}", "warn");
+                return;
+            }
+
+            AutoTrainPending? pending;
+            var retryCollectionForBusyQueue = false;
+            var tier1Fallback = false;
+            var barrackBlocked = false;
+            TrainWorkRecord? collectedWork = null;
+            lock (_autoTrainLock)
+            {
+                pending = _autoTrainPending;
+                if (pending is null || pending.Collect != collect)
+                    return;
+                _autoTrainPending = null;
+                if (!collect && errorCode != 0)
+                    _autoTrainAccepted.Remove(pending.BarrackId);
+                if (errorCode == 0)
+                {
+                    if (collect)
+                    {
+                        collectedWork = _autoTrainWorks.GetValueOrDefault(pending.BarrackId);
+                        _autoTrainWorks.Remove(pending.BarrackId);
+                        _autoTrainAcceptedWork.Remove(pending.BarrackId);
+                        _autoTrainCandidateIndexes[pending.BarrackId] = 0;
+                        _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now;
+                    }
+                    else
+                    {
+                        _autoTrainAcceptedWork.Add(pending.BarrackId);
+                        _autoTrainChoices.Remove(pending.BarrackId);
+                        _autoTrainAccepted[pending.BarrackId] = new AutoTrainAccepted(
+                            pending.ArmyId, pending.BatchCount, AutoTrainBarracksLevel(pending.BarrackId) ?? 0);
+                        if (_autoTrainRejectedArmyIds.TryGetValue(pending.BarrackId, out var rejectedArmyIds))
+                            rejectedArmyIds.Remove(pending.ArmyId);
+                        _autoTrainCandidateIndexes[pending.BarrackId] = 0;
+                        _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now + AutoTrainRetryIntervalSeconds;
+                    }
+                }
+                else if (!collect && errorCode == 5819)
+                {
+                    var reducedBatch = FarmCatalog.ReduceTrainBatchAfterCapacityRejection(pending.BatchCount);
+                    _autoTrainChoices[pending.BarrackId] = new AutoTrainChoice(
+                        pending.ArmyId, reducedBatch > 0 ? reducedBatch : pending.BatchCount);
+                    if (reducedBatch > 0 && AutoTrainBarracksLevel(pending.BarrackId) is { } barracksLevel)
+                        _autoTrainCapacityLimits[pending.BarrackId] = new AutoTrainCapacityLimit(barracksLevel, reducedBatch);
+                    _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now +
+                        (reducedBatch > 0 ? 2 : AutoTrainRetryIntervalSeconds);
+                }
+                else if (!collect && errorCode == 5820)
+                {
+                    _autoTrainCandidateIndexes[pending.BarrackId] = 0;
+                    // Finished troops are collected once right away; otherwise the barracks waits for its queue.
+                    if (_autoTrainWorks.GetValueOrDefault(pending.BarrackId)?.WorkStatus == 2)
+                        retryCollectionForBusyQueue = true;
+                    else
+                        _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now + BarracksBusyPauseSeconds(pending.BarrackId);
+                }
+                else if (collect && errorCode == 5820)
+                {
+                    _autoTrainAcceptedWork.Remove(pending.BarrackId);
+                    _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now + BarracksBusyPauseSeconds(pending.BarrackId);
+                }
+                else if (collect && errorCode == 5809)
+                {
+                    _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now + BarracksBusyPauseSeconds(pending.BarrackId);
+                }
+                else if (collect)
+                {
+                    _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now + 60;
+                }
+                else if (!collect && errorCode == 5804 &&
+                         IsAutoTrainTier2(AutoTrainBarrackTroopType(pending.BarrackId), pending.ArmyId))
+                {
+                    // Tier 2 is not researched in the lab: train tier 1 here for five days without re-checking tier 2.
+                    _autoTrainTier1OnlyUntilUtc[pending.BarrackId] = DateTime.UtcNow + AutoTrainTier1FallbackDuration;
+                    _autoTrainChoices.Remove(pending.BarrackId);
+                    _autoTrainCandidateIndexes[pending.BarrackId] = 0;
+                    _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now + 2;
+                    tier1Fallback = true;
+                }
+                else if (!collect && (errorCode == 102 || errorCode == 5804) &&
+                         IsAutoTrainTier1(AutoTrainBarrackTroopType(pending.BarrackId), pending.ArmyId))
+                {
+                    // The basic unit was refused too, so the whole barracks pauses for an hour instead of retrying.
+                    _autoTrainBarrackBlockedUntil[pending.BarrackId] = Monotonic.Now + AutoTrainBarrackBlockSeconds;
+                    _autoTrainChoices.Remove(pending.BarrackId);
+                    _autoTrainCandidateIndexes[pending.BarrackId] = 0;
+                    barrackBlocked = true;
+                }
+                else if (errorCode == 102 || (!collect && errorCode == 5804))
+                {
+                    _autoTrainTroopBlockedUntil[pending.ArmyId] = Monotonic.Now + AutoTrainRejectedTroopBlockSeconds;
+                    if (_autoTrainChoices.GetValueOrDefault(pending.BarrackId)?.ArmyId == pending.ArmyId)
+                        _autoTrainChoices.Remove(pending.BarrackId);
+                    var candidates = AutoTrainCandidates(
+                        pending.BarrackId, AutoTrainBarrackTroopType(pending.BarrackId));
+                    _autoTrainCandidateIndexes[pending.BarrackId] = 0;
+                    _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now +
+                        (candidates.Count > 0 ? 2 : AutoTrainRetryIntervalSeconds);
+                }
+                else if (errorCode == 5814)
+                {
+                    if (!_autoTrainRejectedArmyIds.TryGetValue(pending.BarrackId, out var rejectedArmyIds))
+                        _autoTrainRejectedArmyIds[pending.BarrackId] = rejectedArmyIds = [];
+                    rejectedArmyIds.Add(pending.ArmyId);
+                    if (_autoTrainChoices.GetValueOrDefault(pending.BarrackId)?.ArmyId == pending.ArmyId)
+                        _autoTrainChoices.Remove(pending.BarrackId);
+                    var lockedTroop = FarmCatalog.Troop(pending.ArmyId);
+                    if (lockedTroop is not null)
+                    {
+                        foreach (var higherTier in FarmCatalog.Troops.Where(troop =>
+                                     troop.Type == lockedTroop.Type && troop.Series == lockedTroop.Series &&
+                                     troop.Rank >= lockedTroop.Rank))
+                        {
+                            rejectedArmyIds.Add(higherTier.Id);
+                        }
+                    }
+
+                    _autoTrainCandidateIndexes[pending.BarrackId] = 0;
+                    var troopType = AutoTrainBarrackTroopType(pending.BarrackId);
+                    var availableLowerTier = troopType != 0 &&
+                        AutoTrainCandidates(pending.BarrackId, troopType).Count > 0;
+                    _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now +
+                        (availableLowerTier ? 2 : AutoTrainRetryIntervalSeconds);
+                }
+                else
+                {
+                    var reducedBatch = FarmCatalog.ReduceTrainBatchAfterCapacityRejection(pending.BatchCount);
+                    if (reducedBatch > 0)
+                    {
+                        _autoTrainChoices[pending.BarrackId] = new AutoTrainChoice(pending.ArmyId, reducedBatch);
+                        _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now + 2;
+                    }
+                    else
+                    {
+                        var next = _autoTrainCandidateIndexes.GetValueOrDefault(pending.BarrackId) + 1;
+                        var troopType = AutoTrainBarrackTroopType(pending.BarrackId);
+                        var candidates = AutoTrainCandidates(pending.BarrackId, troopType);
+                        if (next < candidates.Count)
+                        {
+                            _autoTrainCandidateIndexes[pending.BarrackId] = next;
+                            _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now + 2;
+                        }
+                        else
+                        {
+                            _autoTrainCandidateIndexes[pending.BarrackId] = 0;
+                            _autoTrainNextActionAt[pending.BarrackId] = Monotonic.Now + AutoTrainRetryIntervalSeconds;
+                        }
+                    }
+                }
+            }
+
+            if (collect && errorCode == 0)
+            {
+                if (collectedWork is { } finished)
+                    AddCollectedTroops(finished.ArmyId, finished.Count);
+                else
+                    _farmWake.Set();
+            }
+
+            if (errorCode != 0)
+            {
+                if (!collect && errorCode == 5819)
+                {
+                    var nextBatch = FarmCatalog.ReduceTrainBatchAfterCapacityRejection(pending.BatchCount);
+                    if (nextBatch > 0)
+                        Log($"Automatic training for barrack {pending.BarrackId}, troop {pending.ArmyId}, batch {pending.BatchCount} was rejected with error 5819; retrying the same troop with batch {nextBatch}.", "warn");
+                    else
+                        Log($"Automatic training for barrack {pending.BarrackId}, troop {pending.ArmyId} was rejected with error 5819 even at batch 1; retaining that troop and batch limit until the next scheduled check.", "warn");
+                }
+                else if (tier1Fallback)
+                    Log($"Automatic training for barrack {pending.BarrackId}: tier-2 troop {pending.ArmyId} is not researched (error 5804); training tier 1 for five days.", "warn");
+                else if (barrackBlocked)
+                    Log($"Automatic training for barrack {pending.BarrackId}: basic troop {pending.ArmyId} was rejected (error {errorCode}); this barrack is paused for sixty minutes.", "warn");
+                else if (!collect && errorCode == 5804)
+                    Log($"Automatic training for barrack {pending.BarrackId} rejected troop {pending.ArmyId} (error 5804); trying another troop.", "warn");
+                else if (!collect && errorCode == 5814)
+                    Log($"Automatic training for barrack {pending.BarrackId} rejected a locked troop tier (error 5814); trying an available basic tier next.", "warn");
+                else if (!collect && errorCode == 102)
+                    Log($"Automatic training for barrack {pending.BarrackId} rejected troop {pending.ArmyId} (error 102); trying another troop.", "warn");
+                else if (!collect && errorCode == 5820)
+                    Log($"Training queue for barrack {pending.BarrackId} is busy (error 5820); trying to collect troops before waiting for the queue timer.", "warn");
+                else if (collect && errorCode == 5820)
+                    Log($"Collection from barrack {pending.BarrackId} was rejected with error 5820; pausing until its queue timer ends or at least thirty minutes.", "warn");
+                else if (collect && errorCode == 5809)
+                    Log($"Troops in barrack {pending.BarrackId} are not ready to collect (error 5809); pausing until the known queue end time or at least thirty minutes.", "warn");
+                else
+                    Log($"Automatic {(collect ? "collection" : "training")} for barrack {pending.BarrackId} was rejected (error {errorCode}).", "warn");
+                EmitAutoTrainState(true, "rejected", $"Server rejected {(collect ? "collection" : "training")} for barrack {pending.BarrackId} (error {errorCode}).");
+                if (retryCollectionForBusyQueue)
+                    TrySendAutoTrain(pending.BarrackId, collect: true, armyId: 0);
+            }
+            else
+            {
+                Log(collect
+                    ? $"Collected troops from barrack {pending.BarrackId}."
+                    : $"Training accepted in barrack {pending.BarrackId}: troop {pending.ArmyId}, batch {pending.BatchCount:N0}.");
+                if (collect)
+                    _workerWake.Set();
+            }
+        }
+
+        // Caller must hold _autoTrainLock. Thirty minutes, or until the known queue end when it is later.
+        private double BarracksBusyPauseSeconds(uint barrackId)
+        {
+            var work = _autoTrainWorks.GetValueOrDefault(barrackId);
+            var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            return work?.WorkStatus == 1 && work.EndTime > nowUnix
+                ? Math.Max(AutoTrainBusyPauseSeconds, work.EndTime - nowUnix + AutoTrainFinishGraceSeconds)
+                : AutoTrainBusyPauseSeconds;
+        }
+
+        // Caller must hold _autoTrainLock.
+        private void ResetAutoTrainProgress()
+        {
+            _autoTrainRejectedArmyIds.Clear();
+            _autoTrainAccepted.Clear();
+            _autoTrainChoices.Clear();
+            _autoTrainCandidateIndexes.Clear();
+            _autoTrainStall = null;
+        }
+
+        private void SetAutoTrainStall(string status, string message)
+        {
+            lock (_autoTrainLock)
+            {
+                if (_autoTrainStall == (status, message))
+                    return;
+                _autoTrainStall = (status, message);
+            }
+
+            Log(message, "warn");
+            EmitAutoTrainState(true, status, message);
+        }
+
+        private void EmitAutoTrainState(bool enabled, string status, string message) =>
+            _emit("auto_train_state", Id, new JsonObject
+            {
+                ["enabled"] = enabled,
+                ["status"] = status,
+                ["message"] = message,
+                ["count"] = _autoTrainCount
+            });
+
+        // ---- Refinery (Smelting Vat, TroopEquipFarm) -------------------------
+        //
+        // The Refinery's own messages carry the whole TroopEquipFarmInfo, so
+        // the server stay authoritative: Query refreshes it, Plant starts a
+        // timed refine on empty vats, Harvest collects finished alloys (to
+        // the pending awards or straight to the bag), GetBagRes moves the
+        // pending awards into the bag, and Uplev raises the Refinery level.
+        // Exactly one request is in flight at a time.
+
         private static long RefineryNowUnix() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         /// <summary>TroopEquipFarmNotOpen: the server says this account has no Refinery.</summary>
