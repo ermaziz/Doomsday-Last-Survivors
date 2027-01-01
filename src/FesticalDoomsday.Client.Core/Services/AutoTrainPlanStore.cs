@@ -74,6 +74,7 @@ public sealed class AutoTrainPlanStore
                 var loaded = node.Deserialize<AutoTrainSettings>(Options);
                 if (loaded is null || loaded.Barracks is null || loaded.Barracks.Count != AutoTrainSettings.BarrackTypeCount)
                     return false;
+                settings.Enabled = loaded.Enabled;
                 for (var i = 0; i < AutoTrainSettings.BarrackTypeCount; i++)
                 {
                     settings.Barracks[i].Enabled = loaded.Barracks[i].Enabled;
