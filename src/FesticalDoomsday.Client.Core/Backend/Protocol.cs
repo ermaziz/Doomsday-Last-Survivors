@@ -1159,6 +1159,7 @@ public static class Protocol
     public static uint OilSubType => LayoutEnumUInt("IGG.Game.Data.Cache.Bag.BaseResType", "Oil", 2);
 
     /// <summary>TaskStatus award/claimable marker, from the runtime layout.</summary>
+    public static uint TaskStatusExecute => LayoutEnumUInt("Protomsg.TaskStatus", "KTaskStatusExecute", 1);
     public static uint TaskStatusAward => LayoutEnumUInt("Protomsg.TaskStatus", "KTaskStatusAward", 2);
 
     /// <summary>EntityType castle kind, from the runtime layout.</summary>
@@ -1202,6 +1203,7 @@ public static class Protocol
     // ---- post-login sequence ---------------------------------------------
     public const ushort EnterGame = 0x27A1;
     public const ushort EnterGameReply = 0x27A2;
+
     public const ushort NoviceRecord = 0x2C96;
     public const ushort NoviceRecordAck = 0x2C97;
     public const ushort PlayerAllNoviceRecordNotice = 0x2C98;
@@ -2008,6 +2010,10 @@ public static class Protocol
         return Pack(MailOperatorRequest, Concat(parts.ToArray()));
     }
 
+    public static byte[] BuildTaskInfoRequest() => Pack(TaskInfoRequest);
+    public static byte[] BuildTaskBatchMainTaskAwardRequest() => Pack(TaskBatchMainTaskAwardRequest);
+    public static byte[] BuildTaskChapterAwardRequest() => Pack(TaskChapterAwardRequest);
+    public static byte[] BuildMistRequest() => Pack(MistRequest);
     public static byte[] BuildGuildAssistListRequest() => Pack(GuildAssistListRequest);
 
     public static byte[] BuildGuildBaseInfoRequest() => Pack(GuildBaseInfoRequest);
@@ -5286,6 +5292,7 @@ public static class Protocol
     // so the accepted range is [0, int.MaxValue] plus the sign-extended negatives
     // [0xFFFFFFFF80000000, ulong.MaxValue]. Anything between (e.g. 2^32, which
     // would truncate to a false-success 0) is a protocol error.
+    private static long CheckedInt64(ulong value) => unchecked((long)value);
     private static int CheckedInt32(ulong value) =>
         value <= int.MaxValue || value >= 0xFFFFFFFF80000000UL
             ? unchecked((int)value)
