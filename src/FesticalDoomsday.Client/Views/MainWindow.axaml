@@ -499,6 +499,15 @@
                                                     AutomationProperties.Name="{loc:Loc Key=AutoFarmTitle}">
                                                 <TextBlock Text="{Binding FarmChipText}" />
                                             </Border>
+                                            <Border Classes="farmChip"
+                                                    Classes.running="{Binding AutoTrainingEnabled}"
+                                                    Tag="{Binding}" Cursor="Hand"
+                                                    IsEnabled="{Binding IsConnected}"
+                                                    PointerPressed="AutoTrainingChip_Pressed"
+                                                    ToolTip.Tip="{Binding AutoTrainingTip}"
+                                                    AutomationProperties.Name="{Binding AutoTrainingChipText}">
+                                                <TextBlock Text="{Binding AutoTrainingChipText}" />
+                                            </Border>
                                         </StackPanel>
                                         <Button Tag="{Binding}" HorizontalAlignment="Stretch"
                                                 Classes="connectButton"

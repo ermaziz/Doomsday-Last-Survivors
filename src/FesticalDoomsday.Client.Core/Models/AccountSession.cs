@@ -17,6 +17,8 @@ public sealed class AccountSession : INotifyPropertyChanged
     private bool _isConnected;
     private bool _isConnecting;
     private bool _farmRunning;
+    private bool _autoTrainingEnabled;
+    private string _autoTrainingStatus = string.Empty;
     private bool _farmPlanSaved;
     private bool _cityGrowthEnabled;
     private bool _growUpEnabled;
@@ -531,6 +533,36 @@ public sealed class AccountSession : INotifyPropertyChanged
         Raise(nameof(FarmChipText));
         Raise(nameof(FarmChipTip));
     }
+
+    public bool AutoTrainingEnabled
+    {
+        get => _autoTrainingEnabled;
+        set
+        {
+            if (Set(ref _autoTrainingEnabled, value))
+            {
+                Raise(nameof(AutoTrainingChipText));
+                Raise(nameof(AutoTrainingTip));
+            }
+        }
+    }
+
+    public string AutoTrainingStatus
+    {
+        get => _autoTrainingStatus;
+        set
+        {
+            if (Set(ref _autoTrainingStatus, value ?? string.Empty))
+                Raise(nameof(AutoTrainingTip));
+        }
+    }
+
+    public string AutoTrainingChipText => Localizer.Instance[
+        AutoTrainingEnabled ? "AutoTrainingChipRunning" : "AutoTrainingChipOff"];
+
+    public string AutoTrainingTip => string.IsNullOrWhiteSpace(AutoTrainingStatus)
+        ? Localizer.Instance[AutoTrainingEnabled ? "AutoTrainingTipRunning" : "AutoTrainingTip"]
+        : AutoTrainingStatus;
 
     public bool CityGrowthEnabled
     {

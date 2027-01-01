@@ -774,6 +774,25 @@ public partial class MainWindow : Window
     /// <summary>The card's farm chip is the way into the army-list panel.</summary>
     private void AutoFarmChip_Pressed(object? sender, PointerPressedEventArgs e) => AutoFarm_Click(sender, e);
 
+    private void AutoTrainingChip_Pressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Control { Tag: AccountSession account } || !account.IsConnected)
+            return;
+        if (!e.GetCurrentPoint((Control)sender).Properties.IsLeftButtonPressed)
+            return;
+
+        var enabled = !account.AutoTrainingEnabled;
+        if (TrySendToBackend(account, new
+            {
+                action = enabled ? "training_start" : "training_stop",
+                account = account.CapturePath,
+                count = 0
+            }))
+        {
+            e.Handled = true;
+        }
+    }
+
     /// <summary>
     /// Opens the Auto Farm form of one account: the plan of the receiver, the
     /// resources and the rhythm. Each account keeps its own plan, so the form
@@ -3373,6 +3392,20 @@ public partial class MainWindow : Window
                     // accounts that connected after the toggle was flipped).
                     StartRefineryAutomation(account);
                     return;
+                }
+                case "auto_train_state":
+                {
+                    account.AutoTrainingEnabled =
+                        message.TryGetProperty("enabled", out var trainingEnabled) &&
+                        trainingEnabled.ValueKind == JsonValueKind.True;
+                    var trainingStatus = GetString(message, "status") ?? string.Empty;
+                    var trainingMessage = GetString(message, "message") ?? trainingStatus;
+                    account.AutoTrainingStatus = trainingMessage;
+                    if (trainingMessage.Length > 0)
+                        AddLog(prefix + trainingMessage,
+                            trainingStatus is "rejected" or "error" or "disconnected" ? "warn" : "info");
+                    UpdateControls();
+                    break;
                 }
                 case "refinery_state":
                 {
