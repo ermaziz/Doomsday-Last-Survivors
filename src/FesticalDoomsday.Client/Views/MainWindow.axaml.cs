@@ -3470,6 +3470,21 @@ public partial class MainWindow : Window
 
                     return;
                 }
+                case "auto_train_state":
+                {
+                    var trainingStatus = GetString(message, "status") ?? string.Empty;
+                    var trainingMessage = GetString(message, "message") ?? string.Empty;
+                    if (trainingMessage.Length > 0)
+                    {
+                        var level = trainingStatus is "rejected" or "waiting_resources" or "waiting_barracks" or "no_troop_config"
+                            ? "warn"
+                            : trainingStatus is "started" or "training" or "collecting"
+                                ? "success"
+                                : "info";
+                        AddLog(prefix + trainingMessage, level);
+                    }
+                    return;
+                }
                 case "refinery_building":
                 {
                     var refineryKnown =
